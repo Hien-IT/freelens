@@ -69,6 +69,13 @@ the error. Change the cluster's default namespace in the Electron build's
 settings of the same data directory, restart, apply a ConfigMap without a
 namespace: it lands in the new namespace.
 
+With text typed in the Create panel and not created, stop the kind container
+for longer than the 30 s status check, then start it again: the text is still
+there once the cluster is ready again. Press Create with an empty text area,
+and with only `# comment` lines: no request reaches the core (its log shows no
+`[RESOURCE-APPLIER]` line) and no answer shows. Repeat both on the Electron
+build of `main` with the Create Resource dock as the control.
+
 ## 3. Applying time (SC-002, Story 5)
 
 ```bash

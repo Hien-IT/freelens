@@ -316,7 +316,12 @@ own text, as R2 of spec 009 allows for the client.
   `application/json` with the result above; PATCH `200` `application/json`
   with kubectl's stdout as it is, or `500` `text/plain` with the thrown text;
   a throw in create, such as a YAML error, is `500` `text/plain` with its
-  text.
+  text. A body that is not JSON fails Subtext's parse in `Router.getRequest`
+  (`@hapi/subtext@8.1.5` `lib/index.js:204`,
+  `Boom.badRequest('Invalid request payload JSON format')`); the error leaves
+  `router.route`, and `main/freelens-proxy/freelens-proxy.ts:566-568` answers
+  `500` `Oops, something went wrong.\n<error>` (the error's text as `Error:
+  <message>`, Inference), for both routes.
 
 **Decision**: `kube_tools/applier.rs` ports each with the same arguments,
 files, modes, answers and statuses. Its kubectl runs with tokio's `Command`,

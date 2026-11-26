@@ -15,7 +15,7 @@ manifest.
 
 | Case                                | Answer                                                                                                                                                                                                    |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the body is not JSON                | the status the Electron build's router gives (Unverified, compared in quickstart section 2), the core's text                                                                                              |
+| the body is not JSON                | `500`, `text/plain`, `Oops, something went wrong.\nError: Invalid request payload JSON format`                                                                                                            |
 | the JSON is not a string            | `400`, `application/json`, Joi's `ValidationError`: `{"_original":<body>,"details":[{"message":"\"value\" must be a string","path":[],"type":"string.base","context":{"label":"value","value":<body>}}]}` |
 | the manifest is not one YAML object | `500`, `text/plain`, the core's text naming the cause (FR-001)                                                                                                                                            |
 | kubectl succeeds                    | `200`, `application/json`, `{"callWasSuccessful":true,"response":"<stdout>"}`                                                                                                                             |
@@ -35,6 +35,7 @@ have a string `op`.
 
 | Case                         | Answer                                                                                        |
 | ---------------------------- | --------------------------------------------------------------------------------------------- |
+| the body is not JSON         | as for `POST /api/stack`                                                                      |
 | the body breaks a rule above | `400`, `application/json`, Joi's `ValidationError` for the first broken rule, as Joi words it |
 | kubectl succeeds             | `200`, `application/json`, kubectl's stdout as it is                                          |
 | kubectl fails                | `500`, `text/plain`, stderr, else the message                                                 |
