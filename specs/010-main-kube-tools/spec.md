@@ -250,10 +250,10 @@ with the Electron build.
    are read, **Then** they hold no token, password, key, certificate of the
    user, nor anything a credential plugin returned; and the secret is in the
    environment only.
-4. **Given** a connected cluster, **When** it is disconnected, deleted, or
-   leaves the catalog, **Then** its proxy kubeconfig and cache directory are
-   removed, and a tool still using them stops reaching the cluster, as in the
-   Electron build.
+4. **Given** a connected cluster, **When** it is disconnected, **Then** a tool
+   using its proxy kubeconfig is refused until the cluster is connected again,
+   as in the Electron build; and **When** it is deleted or leaves the catalog,
+   **Then** its proxy kubeconfig and cache directory are removed.
 5. **Given** a cluster whose kubeconfig file or context changes, **When** a
    tool runs next, **Then** it reaches the cluster with the new content, as
    the /api-kube proxy does.
@@ -321,7 +321,9 @@ and compare the medians.
   by applying the manifest to the frame's own cluster as the Electron build
   does: the same fields left out, the same kubectl arguments in effect (JSON
   output included), the same answer on success, and the error the Electron
-  build gives on failure.
+  build gives on failure. Where the Electron build's error quotes its own YAML
+  parser, for a manifest that is not one YAML object, the core MUST answer
+  with the same status and its own text naming the same cause.
 - **FR-002**: The core MUST answer `PATCH /api/stack` of a cluster frame's host
   by patching the named resource of the frame's own cluster as the Electron
   build does: a JSON patch, in the named namespace when one is given, with
@@ -390,8 +392,9 @@ and compare the medians.
   and with the permissions the Electron build uses: one context, named as the
   cluster's context, whose namespace is the cluster's default namespace
   setting or else the context's own; written again when that setting changes
-  and when the file has gone; removed, with the cache directory, when the
-  cluster is disconnected, deleted or leaves the catalog.
+  and when the file has gone; kept while the cluster is disconnected, as the
+  Electron build keeps it, its requests being refused (FR-016); removed, with
+  the cache directory, when the cluster is deleted or leaves the catalog.
 - **FR-015**: A tool that runs with the proxy kubeconfig and the environment
   the core gives it MUST reach the API server of that cluster, and no other,
   for every request the Electron build's access forwards for a tool, the
