@@ -134,6 +134,12 @@ impl Environment {
         }
     }
 
+    /// The directory of the bundled kubectl and helm, `<resources>/arm64`, as
+    /// `baseBundledBinariesDirectory` of the Electron build.
+    pub fn bundled_binaries(&self) -> PathBuf {
+        self.resources().join("arm64")
+    }
+
     fn integration_testing_dir(&self) -> Option<&OsStr> {
         self.integration_testing_dir
             .as_deref()
@@ -228,8 +234,7 @@ pub fn machine_values(env: &Environment) -> MachineValues {
         home_directory: env.home_directory().to_string_lossy().into_owned(),
         kube_directory: env.home.join(".kube").to_string_lossy().into_owned(),
         bundled_helm_path: env
-            .resources()
-            .join("arm64")
+            .bundled_binaries()
             .join("helm")
             .to_string_lossy()
             .into_owned(),
@@ -390,6 +395,20 @@ mod tests {
         assert_eq!(
             machine_values(&env).bundled_helm_path,
             "/work/target/debug/arm64/helm"
+        );
+        assert_eq!(
+            env.bundled_binaries().join("kubectl"),
+            PathBuf::from("/work/target/debug/arm64/kubectl")
+        );
+    }
+
+    #[test]
+    fn the_bundled_kubectl_is_beside_the_bundled_helm_in_the_application() {
+        let mut env = environment();
+        env.exe = PathBuf::from("/Applications/Freelens.app/Contents/MacOS/freelens-tauri");
+        assert_eq!(
+            env.bundled_binaries().join("kubectl"),
+            PathBuf::from("/Applications/Freelens.app/Contents/Resources/arm64/kubectl")
         );
     }
 

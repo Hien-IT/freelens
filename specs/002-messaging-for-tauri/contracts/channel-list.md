@@ -99,10 +99,13 @@ frame names only its own cluster in the requests that name one.
 
 ## main-kube-tools
 
-| Channel              | Kind | Dir | Electron                                        | Values                                                           |
-| -------------------- | ---- | --- | ----------------------------------------------- | ---------------------------------------------------------------- |
-| `kubectl-apply-all`  | req  | v→m | `main/kubectl/apply-all-handler.injectable.ts`  | `{ clusterId, resources, extraArgs }` → `Result<string, string>` |
-| `kubectl-delete-all` | req  | v→m | `main/kubectl/delete-all-handler.injectable.ts` | the same                                                         |
+Every row is answered by the core in 010 (`src/kube_tools/mod.rs`); a cluster
+frame names only its own cluster.
+
+| Channel              | Kind | Dir | Electron                                        | Values                                                           | Note                                             |
+| -------------------- | ---- | --- | ----------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------ |
+| `kubectl-apply-all`  | req  | v→m | `main/kubectl/apply-all-handler.injectable.ts`  | `{ clusterId, resources, extraArgs }` → `Result<string, string>` | sent only by the extension API's `ResourceStack` |
+| `kubectl-delete-all` | req  | v→m | `main/kubectl/delete-all-handler.injectable.ts` | the same                                                         | sent only by the extension API's `ResourceStack` |
 
 ## main-shell-env
 

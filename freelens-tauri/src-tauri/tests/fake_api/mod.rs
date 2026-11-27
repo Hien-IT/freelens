@@ -345,6 +345,15 @@ pub enum Answer {
     DropAfterHead { status: u16, partial: Vec<u8> },
     /// Nothing at all, the connection kept open.
     Hang,
+    /// A body sent in `chunks`, each after `pause`: with a `Content-Length`
+    /// of their total when `length`, chunked otherwise. A fake mirror's
+    /// download, slow or stalling.
+    Paced {
+        status: u16,
+        chunks: Vec<Vec<u8>>,
+        pause: Duration,
+        length: bool,
+    },
 }
 
 impl Answer {
@@ -816,6 +825,47 @@ impl FakeApi {
                 let _ = stream.read(&mut probe).await;
                 false
             }
+            Answer::Paced {
+                status,
+                chunks,
+                pause,
+                length,
+            } => {
+                let mut head = format!(
+                    "HTTP/1.1 {status} {}\r\ncontent-type: application/octet-stream\r\n",
+                    reason(status)
+                );
+                if length {
+                    let total: usize = chunks.iter().map(Vec::len).sum();
+                    head.push_str(&format!("content-length: {total}\r\n\r\n"));
+                } else {
+                    head.push_str("transfer-encoding: chunked\r\n\r\n");
+                }
+                if stream.write_all(head.as_bytes()).await.is_err() || stream.flush().await.is_err()
+                {
+                    return false;
+                }
+                for chunk in chunks {
+                    tokio::time::sleep(pause).await;
+                    let framed = if length {
+                        chunk
+                    } else {
+                        [
+                            format!("{:x}\r\n", chunk.len()).into_bytes(),
+                            chunk,
+                            b"\r\n".to_vec(),
+                        ]
+                        .concat()
+                    };
+                    if stream.write_all(&framed).await.is_err() || stream.flush().await.is_err() {
+                        return false;
+                    }
+                }
+                if !length && stream.write_all(b"0\r\n\r\n").await.is_err() {
+                    return false;
+                }
+                stream.flush().await.is_ok()
+            }
         }
     }
 }
@@ -1219,5 +1269,171 @@ pub fn plugin_env(dir: &Path, name: &str, run: usize) -> HashMap<String, String>
                 .split_once('=')
                 .map(|(name, value)| (name.to_string(), value.to_string()))
         })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// A fake kubectl
+
+/// What `version --client --output json` answers.
+#[derive(Clone, Debug)]
+pub enum Version {
+    /// `{"clientVersion":{"gitVersion":"<git_version>"}}`.
+    Git(String),
+    /// Exits with 1 and a message on stderr.
+    Fail,
+    /// Prints text that is not JSON.
+    NotJson,
+}
+
+/// A kubectl the test controls (`specs/010-main-kube-tools/tasks.md`, T003).
+#[derive(Clone, Debug)]
+pub struct FakeKubectl {
+    pub version: Version,
+    /// Printed on stdout by any other command, followed by `extra_stdout`
+    /// bytes of `x`.
+    pub stdout: String,
+    pub extra_stdout: usize,
+    pub stderr: String,
+    pub code: i32,
+}
+
+impl FakeKubectl {
+    /// A kubectl of `git_version` that succeeds with `stdout`.
+    pub fn of(git_version: &str, stdout: &str) -> Self {
+        Self {
+            version: Version::Git(git_version.into()),
+            stdout: stdout.into(),
+            extra_stdout: 0,
+            stderr: String::new(),
+            code: 0,
+        }
+    }
+}
+
+/// One run of a fake kubectl, as it recorded it.
+#[derive(Clone, Debug, Default)]
+pub struct KubectlCall {
+    pub args: Vec<String>,
+    pub cwd: String,
+    /// `None` when unset.
+    pub kubecachedir: Option<String>,
+    /// The SHA-256 of `FREELENS_PROXY_TOKEN`, never its value; `None` when
+    /// unset.
+    pub token_sha256: Option<String>,
+    /// `FREELENS_TEST_MARK`, which a test puts in the environment it gives.
+    pub mark: String,
+    /// The files of the `-f` argument and their modes, when it was run.
+    pub modes: Vec<(String, u32)>,
+}
+
+/// The script text of a fake kubectl at `dir/name`: each run appends its
+/// call to `dir/name.call.<n>` and copies its `-f` argument to
+/// `dir/name.input.<n>`.
+pub fn fake_kubectl_script(dir: &Path, name: &str, kubectl: &FakeKubectl) -> String {
+    let base = dir.join(name);
+    let base = base.display();
+    let version = match &kubectl.version {
+        Version::Git(git) => format!(
+            "printf '%s\\n' '{}'",
+            json!({"clientVersion": {"gitVersion": git}})
+        ),
+        Version::Fail => "echo 'broken kubectl' >&2; exit 1".into(),
+        Version::NotJson => "echo 'not json'".into(),
+    };
+    format!(
+        r#"#!/bin/sh
+n=$(( $(cat '{base}.count' 2>/dev/null || echo 0) + 1 ))
+echo "$n" > '{base}.count'
+rec='{base}.call.'"$n"
+: > "$rec"
+for a in "$@"; do printf 'arg=%s\n' "$a" >> "$rec"; done
+printf 'cwd=%s\n' "$PWD" >> "$rec"
+if [ -n "${{KUBECACHEDIR+x}}" ]; then printf 'KUBECACHEDIR=%s\n' "$KUBECACHEDIR" >> "$rec"; fi
+if [ -n "${{FREELENS_PROXY_TOKEN+x}}" ]; then
+  printf 'token_sha256=%s\n' "$(printf %s "$FREELENS_PROXY_TOKEN" | /usr/bin/shasum -a 256 | cut -d' ' -f1)" >> "$rec"
+fi
+printf 'mark=%s\n' "${{FREELENS_TEST_MARK-}}" >> "$rec"
+prev=
+for a in "$@"; do
+  if [ "$prev" = "-f" ]; then
+    cp -R "$a" '{base}.input.'"$n"
+    if [ -d "$a" ]; then
+      for f in "$a"/*; do printf 'mode %s=%s\n' "$(basename "$f")" "$(stat -f %Lp "$f")" >> "$rec"; done
+    else
+      printf 'mode %s=%s\n' "$(basename "$a")" "$(stat -f %Lp "$a")" >> "$rec"
+    fi
+  fi
+  prev=$a
+done
+if [ "$1" = version ]; then
+  {version}
+  exit 0
+fi
+cat <<'FAKE_STDOUT_END'
+{stdout}
+FAKE_STDOUT_END
+if [ {extra} -gt 0 ]; then head -c {extra} /dev/zero | tr '\000' x; fi
+if [ -n '{stderr_set}' ]; then cat >&2 <<'FAKE_STDERR_END'
+{stderr}
+FAKE_STDERR_END
+fi
+exit {code}
+"#,
+        stdout = kubectl.stdout,
+        extra = kubectl.extra_stdout,
+        stderr_set = if kubectl.stderr.is_empty() { "" } else { "1" },
+        stderr = kubectl.stderr,
+        code = kubectl.code,
+    )
+}
+
+/// Writes an executable fake kubectl `dir/name` and returns its path.
+pub fn write_fake_kubectl(dir: &Path, name: &str, kubectl: &FakeKubectl) -> PathBuf {
+    let path = dir.join(name);
+    fs::write(&path, fake_kubectl_script(dir, name, kubectl)).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The runs of the fake kubectl `dir/name`, in order; `version` runs
+/// included.
+pub fn kubectl_calls(dir: &Path, name: &str) -> Vec<KubectlCall> {
+    let count: usize = fs::read_to_string(dir.join(format!("{name}.count")))
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    (1..=count)
+        .map(|n| {
+            let text = fs::read_to_string(dir.join(format!("{name}.call.{n}"))).unwrap_or_default();
+            let mut call = KubectlCall::default();
+            for line in text.lines() {
+                if let Some(arg) = line.strip_prefix("arg=") {
+                    call.args.push(arg.into());
+                } else if let Some(cwd) = line.strip_prefix("cwd=") {
+                    call.cwd = cwd.into();
+                } else if let Some(dir) = line.strip_prefix("KUBECACHEDIR=") {
+                    call.kubecachedir = Some(dir.into());
+                } else if let Some(sha) = line.strip_prefix("token_sha256=") {
+                    call.token_sha256 = Some(sha.into());
+                } else if let Some(mark) = line.strip_prefix("mark=") {
+                    call.mark = mark.into();
+                } else if let Some(mode) = line.strip_prefix("mode ")
+                    && let Some((file, mode)) = mode.split_once('=')
+                {
+                    call.modes
+                        .push((file.into(), u32::from_str_radix(mode, 8).unwrap_or(0)));
+                }
+            }
+            call
+        })
+        .collect()
+}
+
+/// The calls that are not `version` checks.
+pub fn kubectl_commands(dir: &Path, name: &str) -> Vec<KubectlCall> {
+    kubectl_calls(dir, name)
+        .into_iter()
+        .filter(|call| call.args.first().is_none_or(|arg| arg != "version"))
         .collect()
 }

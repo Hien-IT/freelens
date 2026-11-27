@@ -485,3 +485,85 @@ BUILDS=tauri node specs/009-main-cluster-connection/measure-connection.mjs ports
 ```
 
 Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.
+
+## Kube tools (spec 010)
+
+Số đo cho SC-002, SC-004, SC-007 và SC-009 của `specs/010-main-kube-tools`.
+Đo ngày 2026-11-27 trên cùng máy với phần Kết quả, bằng
+`specs/010-main-kube-tools/measure-kube-tools.mjs`.
+
+### Kết quả
+
+Mỗi lần chạy, mỗi bản mở cluster kind rồi gửi từ frame của cluster hai
+request `POST /api/stack`, mỗi request một ConfigMap mới, như dock Create
+Resource gửi. Thời gian tính từ mốc ngay trước request đến lúc sự kiện `ADDED`
+của ConfigMap tới một `kubectl get --watch` mà script mở sẵn. Mỗi ô là trung
+vị của năm lần, trong ngoặc là các lần đo.
+
+| Chỉ số                                                 | Bản Electron                      | Bản Tauri                         | Cổng       |
+| ------------------------------------------------------ | --------------------------------- | --------------------------------- | ---------- |
+| Lần apply đầu sau khi kết nối, tới `ADDED` (ms)        | 621 (702 / 621 / 607 / 621 / 609) | 438 (456 / 437 / 438 / 437 / 440) | ≤ Electron |
+| Lần apply thứ hai, tới `ADDED` (ms)                    | 109 (104 / 109 / 196 / 110 / 104) | 98 (96 / 97 / 99 / 99 / 98)       | ≤ Electron |
+| Lần apply đầu, tới khi frame nhận câu trả lời (ms)     | 624                               | 439                               | ghi lại    |
+| Lần apply thứ hai, tới khi frame nhận câu trả lời (ms) | 112                               | 99                                | ghi lại    |
+
+- **Lần apply đầu:** cả hai bản đặt kubectl đóng gói vào
+  `<data>/binaries/kubectl/1.37.2/` rồi chạy thử nó, nên lần chạy đầu của file
+  đó nằm trong lần apply đầu. macOS mất 440–700 ms cho lần chạy đầu của một
+  file kubectl mới chép, dù chép bằng cách nào. Lần đo đầu, khi bản Tauri còn
+  chép file như bản Electron, cho 713 ms (727 / 713 / 711 / 716 / 711) so với
+  599 ms của bản Electron, không đạt cổng; bản Tauri bây giờ đặt một hard link
+  tới kubectl đóng gói (research R6), và lần chạy đầu của link chỉ mất khoảng
+  350 ms.
+- **Tải kubectl (SC-004):** với một cluster Kubernetes 1.36.0 do script giả
+  lập và một `downloadBinariesPath` chung, bản chạy trước tải `1.36.6` từ
+  `dl.k8s.io` và bản chạy sau dùng lại file đó (inode không đổi, bản Tauri
+  không ghi `Downloading kubectl` vào log), theo cả hai thứ tự. Digest của file
+  là `1cf735c3…ffb623`, đúng pin của `checksums.json`.
+- **Cổng (SC-009):** trong kịch bản `lists` của spec 009, tiến trình của bản
+  Tauri không lắng nghe cổng nào; sau một lần apply, nó lắng nghe đúng một cổng
+  trên `127.0.0.1`.
+- **Credential (SC-007):** sau một lần apply, thư mục dữ liệu của bản Tauri, log
+  của nó và thư mục tạm của lần chạy không chứa `client-key-data` hay
+  `client-certificate-data` của kubeconfig kind, ở dạng base64 hay dạng PEM.
+  Secret của lần chạy không bao giờ được ghi ra, nên phần tìm secret do test
+  cargo làm.
+
+### Điều kiện
+
+- **Bản build:** bản Electron là `freelens/dist/mac-arm64/Freelens.app`, phiên
+  bản 2.1.0-0, đóng gói ngày 2026-11-26; spec 010 không đổi file nào của nó.
+  Bản Tauri là dmg của nhánh này, build bằng
+  `pnpm --filter @freelensapp/freelens-tauri tauri:build`.
+- **Cluster:** kind v0.33.0, Kubernetes v1.37.0, một node arm64, như phần Hiệu
+  năng main; namespace `default`, ConfigMap có nhãn `freelens-measure=apply`,
+  xoá sau mỗi lần chạy.
+- **Trạng thái app:** mỗi lần chạy dùng một thư mục dữ liệu mới, chỉ đồng bộ
+  file kubeconfig của kind (hoặc của cluster giả với `download`).
+- **Điều khiển:** bản Tauri tự chạy kịch bản với `--scenario=apply` và ghi mốc
+  qua `/api/mark`; bản Electron chạy với `--remote-debugging-port`, và
+  Playwright gọi `fetch` trong frame của cluster sau khi ghi mốc. Mốc của cả
+  hai bản và giờ của sự kiện `ADDED` đều là đồng hồ của máy.
+
+### Đo lại
+
+Với cluster kind như mục 0.4 của `specs/tauri-port-runbook.md`, chạy từ thư
+mục gốc của repo:
+
+```bash
+node specs/010-main-kube-tools/measure-kube-tools.mjs apply "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+```bash
+node specs/010-main-kube-tools/measure-kube-tools.mjs download "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+```bash
+BUILDS=tauri node specs/010-main-kube-tools/measure-kube-tools.mjs ports "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+```bash
+BUILDS=tauri node specs/010-main-kube-tools/measure-kube-tools.mjs secrets "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.

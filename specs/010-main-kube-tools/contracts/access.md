@@ -12,6 +12,10 @@ is given for that.
   startup and held in memory: self-signed, `cA:true`, ECDSA P-256, SAN IP
   `127.0.0.1` and DNS `localhost`, valid one year from startup.
 - The port is logged once: `[KUBE-TOOLS]: listening on 127.0.0.1:<port>`.
+- The certificate is a certificate authority used as the server's own, as
+  the Electron build's is: kubectl's Go verifier accepts it; webpki, which the
+  core's tests would otherwise use, refuses it (`CaUsedAsEndEntity`), so the
+  tests trust exactly that certificate.
 
 ## A request
 
@@ -66,12 +70,20 @@ Its content, with `<context>` the cluster's context name:
 ```yaml
 apiVersion: v1
 kind: Config
+preferences: {}
 current-context: <context>
 clusters:
   - name: <context>
     cluster:
-      server: https://127.0.0.1:<port>/<cluster id>
       certificate-authority-data: <base64 of the certificate's PEM>
+      server: https://127.0.0.1:<port>/<cluster id>
+      insecure-skip-tls-verify: false
+contexts:
+  - name: <context>
+    context:
+      cluster: <context>
+      user: proxy
+      namespace: <defaultNamespace setting, else the context's namespace; absent when neither>
 users:
   - name: proxy
     user:
@@ -82,12 +94,6 @@ users:
           - -c
           - printf '{"apiVersion":"client.authentication.k8s.io/v1","kind":"ExecCredential","status":{"token":"%s"}}' "$FREELENS_PROXY_TOKEN"
         interactiveMode: Never
-contexts:
-  - name: <context>
-    context:
-      cluster: <context>
-      user: proxy
-      namespace: <defaultNamespace setting, else the context's namespace; absent when neither>
 ```
 
 The keys follow what the Electron build writes through client-node; their

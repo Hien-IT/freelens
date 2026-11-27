@@ -41,9 +41,9 @@ same steps (R13).
 build's frame page and the measurement script
 
 **Primary Dependencies**: hyper 1.12 gains its `server` feature, which adds
-`httpdate` to `Cargo.lock`; `rcgen` (ring backend, no `pem`) is added for the
-certificate, with `yasna`, and with any other crate `cargo tree` shows when it
-is added, recorded in the pull request (R2); `getrandom` 0.3.4, already
+`httpdate` to the build; `rcgen` 0.14 (ring backend, no `pem`) is added for
+the certificate, with `yasna`; `Cargo.lock` also records rcgen's optional
+`x509-parser` chain, which is not built (R2); `getrandom` 0.3.4, already
 locked, becomes direct (R3). tokio-rustls, rustls, sha2, serde-saphyr,
 serde_json and the client of spec 009 are in the crate already. The Electron
 build adds no package; the measurement script uses Playwright as spec 009's

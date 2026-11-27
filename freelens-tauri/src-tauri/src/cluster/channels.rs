@@ -78,7 +78,12 @@ pub const EXECUTE: RequestChannel<ExecuteRequest, ExecuteResponse> =
 
 /// The frame rule (FR-026): a cluster frame names only its own cluster; the
 /// main window names any. A refusal changes nothing and is logged.
-fn own(clusters: &Clusters, channel: &str, view: &View, id: &str) -> Result<(), ChannelError> {
+pub(crate) fn own(
+    clusters: &Clusters,
+    channel: &str,
+    view: &View,
+    id: &str,
+) -> Result<(), ChannelError> {
     match view {
         View::Cluster(own) if own != id => {
             clusters.log(&format!(

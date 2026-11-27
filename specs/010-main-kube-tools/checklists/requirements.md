@@ -62,5 +62,5 @@
 - Planning corrected the spec where the Electron build's sources differ from
   the first draft (research R4, R8): a disconnect keeps the proxy kubeconfig
   and the access refuses its requests, rather than removing the file (Story 4,
-  FR-014); a manifest that is not one YAML object gets the core's own text for
+  FR-014); a manifest that is not one YAML document gets the core's own text for
   the Electron build's parser error, with the same status (FR-001).

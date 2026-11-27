@@ -9,11 +9,14 @@ it.
 #[derive(Clone)]
 pub struct KubeTools { /* the access, the proxy kubeconfigs, the preparations */ }
 
-/// What `Kubectl::path` reports while it prepares, all optional.
+/// What `Kubectl::path` reports while it prepares, all optional; cheap to
+/// clone, so that a preparation can replay its phase and problems to a
+/// caller that joins it.
+#[derive(Clone, Default)]
 pub struct Progress {
-    pub on_phase: Option<Box<dyn Fn(&str) + Send + Sync>>,
-    pub on_download: Option<Box<dyn Fn(u64, Option<u64>) + Send + Sync>>,
-    pub on_problem: Option<Box<dyn Fn(&str) + Send + Sync>>,
+    pub on_phase: Option<Arc<dyn Fn(&str) + Send + Sync>>,
+    pub on_download: Option<Arc<dyn Fn(u64, Option<u64>) + Send + Sync>>,
+    pub on_problem: Option<Arc<dyn Fn(&str) + Send + Sync>>,
 }
 
 pub enum WhenBundleUnusable { UsePath, Refuse }
@@ -31,7 +34,10 @@ pub struct ProxyKubeconfig {
 }
 
 impl KubeTools {
-    pub fn new(clusters: &Clusters, catalog: &Catalog, stores: &Stores, log: Log) -> Self;
+    /// `paths` names the bundled binaries' directory and the system's
+    /// temporary directory.
+    pub fn new(clusters: &Clusters, catalog: &Catalog, stores: &Stores, log: Log,
+               paths: Paths) -> Self;
 
     /// The kubectl to run for a cluster's version, prepared as kubectl.md says.
     pub async fn kubectl_for(&self, cluster_id: &str, progress: &Progress,
@@ -54,9 +60,14 @@ impl KubeTools {
                        https_proxy: Option<&str>) -> Env;
 }
 
-/// Registers `POST`/`PATCH /api/stack`, `kubectl-apply-all` and `kubectl-delete-all`.
-pub fn register(channels: &mut Channels, routes: &mut Routes, tools: &KubeTools)
-    -> Result<(), RegisterError>;
+/// Registers `kubectl-apply-all` and `kubectl-delete-all`, with the other
+/// channels of the core.
+pub fn register_channels(channels: &mut Channels, tools: &KubeTools)
+    -> Result<(), DuplicateChannel>;
+
+/// Adds `POST` and `PATCH /api/stack`, beside the `/api-kube/` routes.
+pub fn register_routes(routes: &mut Routes, tools: &KubeTools)
+    -> Result<(), DuplicateRoute>;
 ```
 
 Rules:

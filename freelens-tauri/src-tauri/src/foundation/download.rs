@@ -297,12 +297,12 @@ struct Answer {
     body: Bytes,
 }
 
-async fn get(
+/// Sends a GET of `url` and answers its head, the body left to read.
+async fn open(
     url: &Url,
     proxy: Option<&Proxy>,
     config: &Arc<ClientConfig>,
-    read_body: bool,
-) -> Result<Answer, Box<dyn std::error::Error + Send + Sync>> {
+) -> Result<hyper::Response<hyper::body::Incoming>, Box<dyn std::error::Error + Send + Sync>> {
     let stream = connect(url, proxy, config).await?;
     let (mut sender, connection) =
         hyper::client::conn::http1::handshake(TokioIo::new(stream)).await?;
@@ -318,18 +318,37 @@ async fn get(
     let request = Request::get(target)
         .header(HOST, host)
         .body(Empty::<Bytes>::new())?;
-    let response = sender.send_request(request).await?;
+    Ok(sender.send_request(request).await?)
+}
+
+/// The reason phrase of an answer, else the status's canonical one.
+fn reason_of<B>(response: &hyper::Response<B>) -> String {
     let status = response.status();
-    let reason = response
+    response
         .extensions()
         .get::<hyper::ext::ReasonPhrase>()
         .map(|phrase| String::from_utf8_lossy(phrase.as_bytes()).into_owned())
-        .unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_string());
-    let location = response
+        .unwrap_or_else(|| status.canonical_reason().unwrap_or_default().to_string())
+}
+
+fn location_of<B>(response: &hyper::Response<B>) -> Option<String> {
+    response
         .headers()
         .get(LOCATION)
         .and_then(|value| value.to_str().ok())
-        .map(str::to_string);
+        .map(str::to_string)
+}
+
+async fn get(
+    url: &Url,
+    proxy: Option<&Proxy>,
+    config: &Arc<ClientConfig>,
+    read_body: bool,
+) -> Result<Answer, Box<dyn std::error::Error + Send + Sync>> {
+    let response = open(url, proxy, config).await?;
+    let status = response.status();
+    let reason = reason_of(&response);
+    let location = location_of(&response);
     let body = if read_body {
         response.into_body().collect().await?.to_bytes()
     } else {
@@ -341,6 +360,74 @@ async fn get(
         location,
         body,
     })
+}
+
+/// A binary download as `download-binary.injectable.ts` makes it for
+/// kubectl (`specs/010-main-kube-tools`, research R7): through the
+/// `httpsProxy` setting and with `allowUntrustedCAs`, redirects followed;
+/// aborted when nothing arrives for `stall`, before the head included;
+/// `progress` told the bytes so far and the `Content-Length`, when there is
+/// one, after each chunk; a non-2xx answer failing with its status text.
+pub async fn download_binary(
+    address: &str,
+    https_proxy: Option<&str>,
+    allow_untrusted: bool,
+    trust: &Trust,
+    stall: Duration,
+    progress: &(dyn Fn(u64, Option<u64>) + Send + Sync),
+) -> Result<Vec<u8>, String> {
+    let stalled = || {
+        format!(
+            "Operation stalled: no progress for {}",
+            format_duration(stall.as_millis() as f64)
+        )
+    };
+    let proxy = proxy_of(https_proxy)?;
+    let config = Arc::new(tls_config(trust, allow_untrusted).map_err(|error| error.to_string())?);
+    let head = async {
+        let mut url =
+            Url::parse(address).map_err(|_| format!("Failed to parse URL from {address}"))?;
+        for _ in 0..=MAX_REDIRECTS {
+            let response = open(&url, proxy.as_ref(), &config)
+                .await
+                .map_err(|error| format!("fetch failed: {error}"))?;
+            let redirects = matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308);
+            if let (true, Some(location)) = (redirects, location_of(&response)) {
+                url = url
+                    .join(&location)
+                    .map_err(|error| format!("fetch failed: {error}"))?;
+                continue;
+            }
+            return Ok(response);
+        }
+        Err("fetch failed: redirect count exceeded".to_string())
+    };
+    let response = tokio::time::timeout(stall, head)
+        .await
+        .map_err(|_| stalled())??;
+    if !response.status().is_success() {
+        return Err(reason_of(&response));
+    }
+    let total = response
+        .headers()
+        .get(hyper::header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    let mut body = response.into_body();
+    let mut bytes = Vec::new();
+    loop {
+        match tokio::time::timeout(stall, body.frame()).await {
+            Err(_) => return Err(stalled()),
+            Ok(None) => return Ok(bytes),
+            Ok(Some(Err(error))) => return Err(format!("fetch failed: {error}")),
+            Ok(Some(Ok(frame))) => {
+                if let Ok(data) = frame.into_data() {
+                    bytes.extend_from_slice(&data);
+                    progress(bytes.len() as u64, total);
+                }
+            }
+        }
+    }
 }
 
 /// The GET of `fetch`, redirects followed, then the body as JSON.
@@ -533,6 +620,141 @@ pub fn register(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex as StdMutex;
+
+    use crate::cluster::fake_api::{Answer, ConnectProxy, FakeApi, Tls, temp_dir};
+
+    // pc/main/fetch/download-binary.test.ts, the cases kubectl relies on
+    // (specs/010-main-kube-tools, research R15), and research R7.
+
+    async fn mirror() -> FakeApi {
+        FakeApi::start(Tls::None, &temp_dir("mirror")).await
+    }
+
+    fn paced(chunks: &[&[u8]], pause_ms: u64, length: bool) -> Answer {
+        Answer::Paced {
+            status: 200,
+            chunks: chunks.iter().map(|chunk| chunk.to_vec()).collect(),
+            pause: Duration::from_millis(pause_ms),
+            length,
+        }
+    }
+
+    async fn download(
+        url: &str,
+        proxy: Option<&str>,
+        stall_ms: u64,
+    ) -> (Result<Vec<u8>, String>, Vec<(u64, Option<u64>)>) {
+        let seen = Arc::new(StdMutex::new(Vec::new()));
+        let kept = Arc::clone(&seen);
+        let progress = move |transferred: u64, total: Option<u64>| {
+            kept.lock().unwrap().push((transferred, total));
+        };
+        let result = download_binary(
+            url,
+            proxy,
+            false,
+            &Trust::Platform,
+            Duration::from_millis(stall_ms),
+            &progress,
+        )
+        .await;
+        let seen = seen.lock().unwrap().clone();
+        (result, seen)
+    }
+
+    #[tokio::test]
+    async fn progress_increases_up_to_the_total() {
+        let api = mirror().await;
+        api.set("GET", "/bin", paced(&[b"abc", b"def", b"gh"], 10, true));
+        let (result, seen) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap(), b"abcdefgh");
+        assert!(seen.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        assert_eq!(seen.last(), Some(&(8, Some(8))));
+    }
+
+    #[tokio::test]
+    async fn without_a_content_length_the_total_is_left_out() {
+        let api = mirror().await;
+        api.set("GET", "/bin", paced(&[b"abc", b"def"], 10, false));
+        let (result, seen) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap(), b"abcdef");
+        assert!(seen.iter().all(|(_, total)| total.is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_body_cut_in_the_middle_fails_rather_than_panicking() {
+        let api = mirror().await;
+        api.set(
+            "GET",
+            "/bin",
+            Answer::DropAfterHead {
+                status: 200,
+                partial: b"abc".to_vec(),
+            },
+        );
+        let (result, _) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert!(result.unwrap_err().starts_with("fetch failed: "));
+    }
+
+    #[tokio::test]
+    async fn no_head_within_the_stall_limit_aborts() {
+        let api = mirror().await;
+        api.set("GET", "/bin", Answer::Hang);
+        let (result, _) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap_err(), "Operation stalled: no progress for 1s");
+    }
+
+    #[tokio::test]
+    async fn no_chunk_within_the_stall_limit_aborts() {
+        let api = mirror().await;
+        api.set("GET", "/bin", paced(&[b"abc", b"def"], 1500, false));
+        let (result, _) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap_err(), "Operation stalled: no progress for 1s");
+    }
+
+    #[tokio::test]
+    async fn a_slow_download_that_keeps_making_progress_is_not_aborted() {
+        let api = mirror().await;
+        api.set(
+            "GET",
+            "/bin",
+            paced(&[b"a", b"b", b"c", b"d", b"e"], 300, true),
+        );
+        let (result, _) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap(), b"abcde");
+    }
+
+    #[tokio::test]
+    async fn a_failing_status_fails_with_its_text() {
+        let api = mirror().await;
+        api.set("GET", "/bin", Answer::text(404, "nothing here"));
+        let (result, _) = download(&format!("{}/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap_err(), "Not Found");
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_followed() {
+        let api = mirror().await;
+        api.set(
+            "GET",
+            "/release/bin",
+            Answer::text(302, "").with_header("location", "/cdn/bin"),
+        );
+        api.set("GET", "/cdn/bin", paced(&[b"abc"], 0, true));
+        let (result, _) = download(&format!("{}/release/bin", api.url()), None, 1000).await;
+        assert_eq!(result.unwrap(), b"abc");
+    }
+
+    #[tokio::test]
+    async fn the_proxy_setting_is_used() {
+        let api = mirror().await;
+        api.set("GET", "/bin", paced(&[b"abc"], 0, true));
+        let proxy = ConnectProxy::start().await;
+        let (result, _) = download(&format!("{}/bin", api.url()), Some(&proxy.url()), 1000).await;
+        assert_eq!(result.unwrap(), b"abc");
+        assert_eq!(proxy.targets(), [format!("127.0.0.1:{}", api.port)]);
+    }
 
     #[test]
     fn durations_are_written_as_format_duration_writes_them() {

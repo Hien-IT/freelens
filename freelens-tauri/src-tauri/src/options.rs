@@ -33,9 +33,10 @@ pub struct LaunchOptions {
     /// file, one JSON line each, resolved against the working directory; for
     /// measurements and tests (`specs/008-main-catalog`, research R12).
     pub catalog_dump: Option<PathBuf>,
-    /// `--scenario=lists`: the pages run the scenario of `specs/baseline.md`
+    /// `--scenario=lists` or `--scenario=apply`: the pages run the scenario
     /// themselves and mark each step with the wall clock, for measurements
-    /// (`specs/009-main-cluster-connection`, research R15).
+    /// (`specs/009-main-cluster-connection`, research R15;
+    /// `specs/010-main-kube-tools`, research R13).
     pub scenario: Option<Scenario>,
     /// `--messages-dump=<path>`: appends every message the core sends to this
     /// file, one JSON line each, resolved against the working directory; for
@@ -49,6 +50,19 @@ pub struct LaunchOptions {
 pub enum Scenario {
     /// Open the cluster, Config Maps with All Namespaces, then Pods.
     Lists,
+    /// Open the cluster and apply two ConfigMaps from its frame
+    /// (`specs/010-main-kube-tools`, research R13).
+    Apply,
+}
+
+impl Scenario {
+    /// The flag the pages read from their query.
+    pub fn flag(self) -> &'static str {
+        match self {
+            Self::Lists => "scenario=lists",
+            Self::Apply => "scenario=apply",
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -92,6 +106,7 @@ where
             Some(("--catalog-dump", "")) => return Err(OptionsError::MissingValue(arg)),
             Some(("--catalog-dump", path)) => catalog_dump = Some(cwd.join(path)),
             Some(("--scenario", "lists")) => scenario = Some(Scenario::Lists),
+            Some(("--scenario", "apply")) => scenario = Some(Scenario::Apply),
             Some(("--messages-dump", "")) => return Err(OptionsError::MissingValue(arg)),
             Some(("--messages-dump", path)) => messages_dump = Some(cwd.join(path)),
             None if arg == "--messaging-check" => messaging_check = true,
@@ -253,11 +268,15 @@ mod tests {
     }
 
     #[test]
-    fn scenario_names_lists_only() {
+    fn scenario_names_lists_and_apply_only() {
         assert_eq!(parse_args(&[]).unwrap().scenario, None);
         assert_eq!(
             parse_args(&["--scenario=lists"]).unwrap().scenario,
             Some(Scenario::Lists)
+        );
+        assert_eq!(
+            parse_args(&["--scenario=apply"]).unwrap().scenario,
+            Some(Scenario::Apply)
         );
         assert_eq!(
             parse_args(&["--scenario=other"]),

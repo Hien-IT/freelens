@@ -10,6 +10,7 @@ pub mod app_nap;
 pub mod directories;
 pub mod download;
 pub mod local_storage;
+pub mod lockfile;
 pub mod log_file;
 pub mod paths;
 pub mod shell_env;

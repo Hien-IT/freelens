@@ -7,7 +7,9 @@
 // R15). It follows the cluster's state from the core, shows a sidebar once the
 // cluster is ready, and lists Config Maps and Pods kept current by watches
 // through the core, which holds the credentials; it announces itself to the
-// core (specs/004-cluster-frames, research R7).
+// core (specs/004-cluster-frames, research R7). Its Create panel applies a
+// manifest as the Create Resource dock does (specs/010-main-kube-tools,
+// research R11).
 
 import { enlistMessageChannelListenerInjectionToken, requestFromChannelInjectionToken } from "@freelensapp/messaging";
 import { clusterStateSyncChannel, initialClusterStatesChannel } from "./cluster-channels";
@@ -21,7 +23,7 @@ const query = new URLSearchParams(location.search);
 // Only a check run loads the check and its dependencies.
 const messagingCheck = query.has("messaging-check");
 const framesCheck = query.has("frames-check");
-// With `--scenario=lists`, the page runs the scenario of specs/baseline.md.
+// With `--scenario=lists` or `--scenario=apply`, the page runs that scenario.
 const scenario = query.get("scenario");
 const clusterId = viewOfPage();
 
@@ -57,7 +59,25 @@ const namespaceChoice = document.createElement("select");
 namespaceChoice.setAttribute("aria-label", "Namespace");
 const listArea = document.createElement("section");
 listArea.setAttribute("aria-label", "List");
-document.body.append(status, sidebar, listArea);
+
+// The Create panel: its own element, outside the sidebar and the list that
+// each state of the cluster replaces, so that text typed and not created
+// stays across a state change, a disconnect and a reconnect (constitution,
+// Principle V).
+const createPanel = document.createElement("section");
+createPanel.setAttribute("aria-label", "Create resource");
+createPanel.hidden = true;
+const manifestInput = document.createElement("textarea");
+manifestInput.setAttribute("aria-label", "Manifest");
+manifestInput.rows = 12;
+manifestInput.cols = 80;
+const createButton = document.createElement("button");
+createButton.type = "button";
+createButton.textContent = "Create";
+const createAnswers = document.createElement("ul");
+createAnswers.setAttribute("aria-label", "Created");
+createPanel.append(manifestInput, createButton, createAnswers);
+document.body.append(status, sidebar, listArea, createPanel);
 
 interface Kind {
   title: string;
@@ -138,6 +158,7 @@ function renderNamespaces(allowed: string[]): void {
 function applyState(next: ClusterState): void {
   const before = state;
   state = next;
+  createPanel.hidden = !next.ready;
   if (!next.ready) {
     status.textContent = next.disconnected ? "Disconnected." : "Connecting…";
     status.hidden = false;
@@ -202,6 +223,61 @@ void messaging.then(async (di) => {
   }
 });
 
+/**
+ * The documents of a manifest, split at document separator lines; documents
+ * of blanks and comments alone are skipped, as the dock skips what is no
+ * object. The core parses each one.
+ */
+function documentsOf(text: string): string[] {
+  return text
+    .split(/^---[ \t]*$/m)
+    .filter((part) => part.split("\n").some((line) => line.trim() && !line.trim().startsWith("#")));
+}
+
+/** One `POST /api/stack`, as the renderer's `apiBase` sends it; the answer as the dock shows it. */
+async function applyDocument(manifest: string): Promise<string> {
+  const response = await fetch("/api/stack", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(manifest),
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    throw new Error(text || response.statusText);
+  }
+  const result = JSON.parse(text) as { callWasSuccessful: boolean; response?: string; error?: string };
+  if (!result.callWasSuccessful) {
+    throw new Error(result.error ?? "Unknown error occurred while creating resources");
+  }
+  const created = JSON.parse(result.response ?? "{}") as { kind?: string; metadata?: { name?: string } };
+  return `${created.kind} ${created.metadata?.name} successfully created.`;
+}
+
+function showAnswer(text: string, failed: boolean): void {
+  const item = document.createElement("li");
+  if (failed) {
+    item.setAttribute("role", "alert");
+  }
+  item.textContent = text;
+  createAnswers.append(item);
+}
+
+/** Applies every document of the text area, as the dock's Create does. */
+async function createFromPanel(): Promise<void> {
+  const documents = documentsOf(manifestInput.value);
+  createAnswers.replaceChildren();
+  await Promise.allSettled(
+    documents.map((manifest) =>
+      applyDocument(manifest).then(
+        (answer) => showAnswer(answer, false),
+        (error: unknown) => showAnswer(error instanceof Error ? error.message : String(error), true),
+      ),
+    ),
+  );
+}
+
+createButton.addEventListener("click", () => void createFromPanel());
+
 /** Resolves with the first row of the list shown next. */
 const firstRowOfNext = () => new Promise<void>((resolve) => (nextFirstRow = resolve));
 
@@ -226,6 +302,37 @@ if (scenario === "lists") {
       await showList(pods);
       await row;
       markNow(`${pods.mark}-first-row`);
+    })();
+}
+
+if (scenario === "apply") {
+  // specs/010-main-kube-tools, research R13: two ConfigMaps applied once the
+  // sidebar shows, each marked before its request and at its answer.
+  onSidebar = () =>
+    void (async () => {
+      const run = Date.now();
+      for (const index of [1, 2]) {
+        const manifest = [
+          "apiVersion: v1",
+          "kind: ConfigMap",
+          "metadata:",
+          `  name: apply-${run}-${index}`,
+          "  namespace: default",
+          "  labels:",
+          "    freelens-measure: apply",
+          "data:",
+          '  measured: "yes"',
+          "",
+        ].join("\n");
+        markNow(`apply-${index}-sent`);
+        try {
+          showAnswer(await applyDocument(manifest), false);
+          markNow(`apply-${index}-answer`);
+        } catch (error) {
+          showAnswer(String(error), true);
+          markNow(`apply-${index}-failed`);
+        }
+      }
     })();
 }
 

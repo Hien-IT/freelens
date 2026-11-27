@@ -177,8 +177,8 @@ function closeCluster(id: string): void {
 // The frame runs the check the main window runs; cluster ids are hexadecimal.
 function frameSearch(frameQuery: FrameQuery | undefined): string {
   const flags: string[] = [];
-  if (scenario === "lists") {
-    flags.push("scenario=lists");
+  if (scenario === "lists" || scenario === "apply") {
+    flags.push(`scenario=${scenario}`);
   }
   if (messagingCheck) {
     flags.push("messaging-check");
@@ -364,7 +364,7 @@ function renderClusters(clusters: Cluster[]): void {
 }
 
 let openOnLoadId: string | null = null;
-let scenarioPending = scenario === "lists";
+let scenarioPending = scenario === "lists" || scenario === "apply";
 
 /** Follows the catalog the core sends, and opens `--open-cluster` once it is there. */
 function followCatalog(): void {
@@ -398,12 +398,15 @@ function followCatalog(): void {
           scenarioPending = false;
           markNow("cluster-clicked");
           connectCluster(kind);
-          // After the 60 s the measurements count, the scenario disconnects
-          // the cluster, for the watches left after a disconnect (SC-011).
-          setTimeout(() => {
-            markNow("disconnected");
-            disconnectCluster(kind);
-          }, 70_000);
+          // After the 60 s the measurements count, the scenario of the lists
+          // disconnects the cluster, for the watches left after a disconnect
+          // (SC-011 of spec 009).
+          if (scenario === "lists") {
+            setTimeout(() => {
+              markNow("disconnected");
+              disconnectCluster(kind);
+            }, 70_000);
+          }
         }
       },
     });

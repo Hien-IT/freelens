@@ -11,16 +11,9 @@ repository root.
 - The kind cluster of `specs/baseline.md`, "Hiệu năng main", made as section
   0.4 of `specs/tauri-port-runbook.md` describes, its kubeconfig at
   `${TMPDIR%/}/kind-freelens-profile.yaml`.
-- For section 4, a second kind cluster on Kubernetes 1.36, if kind v0.33.0
-  has a node image for it, its kubeconfig at
-  `${TMPDIR%/}/kind-freelens-136.yaml`:
-
-  ```bash
-  kind create cluster --name freelens-136 --image kindest/node:v1.36.0 --kubeconfig "${TMPDIR%/}/kind-freelens-136.yaml"
-  ```
-
-  Without that image, the `download` mode uses the fake API server of the
-  cargo tests answering `/version` with 1.36.0 (research R13).
+- For section 4, network access to `dl.k8s.io`: the `download` mode fakes a
+  cluster of Kubernetes 1.36 with a small API server of its own, so that
+  both builds prepare kubectl `1.36.6`; no second kind cluster is needed.
 - The Electron build packaged from the branch, `freelens/dist/mac-arm64/Freelens.app`
   (`pnpm build && pnpm build:app:dir`), and the Electron build of `main`
   packaged the same way for the controls.
@@ -90,13 +83,13 @@ the answer times and the conditions into `specs/baseline.md`.
 ## 4. The version-matched kubectl (SC-003, SC-004, Story 2)
 
 ```bash
-node specs/010-main-kube-tools/measure-kube-tools.mjs download "${TMPDIR%/}/kind-freelens-136.yaml"
+node specs/010-main-kube-tools/measure-kube-tools.mjs download "${TMPDIR%/}/kind-freelens-profile.yaml"
 ```
 
 Expected: with a shared download directory setting, the build connected
 first downloads `1.36.6` once, the other uses it without downloading, both run
 `<dir>/kubectl/1.36.6/kubectl`; for the kind cluster both run
-`<dir>/kubectl/1.37.2/kubectl`, a copy of the bundled one, with nothing
+`<dir>/kubectl/1.37.2/kubectl`, a hard link to the bundled one, with nothing
 downloaded. The digest checks of SC-003 (one byte changed, no pin) are cargo
 tests of section 1; by hand, a custom mirror setting that points at a local
 server serving a changed file gives the problem

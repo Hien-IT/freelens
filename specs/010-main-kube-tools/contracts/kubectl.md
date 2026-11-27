@@ -24,7 +24,9 @@ The pin is `checksums.json["<v>"]["darwin/arm64"].sha256`. Both files are
 | the preparation succeeds         | `<download dir>/<v>/kubectl`                                                          |
 | the preparation fails            | the bundled one                                                                       |
 
-The bundled kubectl is checked on every call by running it; the
+When `<v>` is `<b>`, nothing is downloaded: the bundled kubectl is hard
+linked into `<download dir>/<v>/kubectl`, or copied where a link cannot be
+made (research R6). The bundled kubectl is checked on every call by running it; the
 version-matched one by running it and comparing `clientVersion.gitVersion`
 with `<v>` or `v<v>`, a downloaded file that fails being deleted. The
 download directory is `<downloadBinariesPath>/kubectl` when the setting is

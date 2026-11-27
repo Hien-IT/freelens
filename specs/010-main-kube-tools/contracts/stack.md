@@ -13,17 +13,17 @@ error of a run that could not start or overran the limit.
 Cluster frames only; the cluster is the frame's. Body: a JSON string, the
 manifest.
 
-| Case                                | Answer                                                                                                                                                                                                    |
-| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| the body is not JSON                | `500`, `text/plain`, `Oops, something went wrong.\nError: Invalid request payload JSON format`                                                                                                            |
-| the JSON is not a string            | `400`, `application/json`, Joi's `ValidationError`: `{"_original":<body>,"details":[{"message":"\"value\" must be a string","path":[],"type":"string.base","context":{"label":"value","value":<body>}}]}` |
-| the manifest is not one YAML object | `500`, `text/plain`, the core's text naming the cause (FR-001)                                                                                                                                            |
-| kubectl succeeds                    | `200`, `application/json`, `{"callWasSuccessful":true,"response":"<stdout>"}`                                                                                                                             |
-| kubectl fails                       | `200`, `application/json`, `{"callWasSuccessful":false,"error":"<stderr, else the message>"}`                                                                                                             |
+| Case                                                                     | Answer                                                                                                                                                                                                    |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| the body is not JSON                                                     | `500`, `text/plain`, `Oops, something went wrong.\nError: Invalid request payload JSON format`                                                                                                            |
+| the JSON is not a string                                                 | `400`, `application/json`, Joi's `ValidationError`: `{"_original":<body>,"details":[{"message":"\"value\" must be a string","path":[],"type":"string.base","context":{"label":"value","value":<body>}}]}` |
+| the manifest is not one YAML document: empty, `null`, invalid or several | `500`, `text/plain`, the core's text naming the cause (FR-001); a scalar or a list goes to kubectl, whose refusal is the next row but one                                                                 |
+| kubectl succeeds                                                         | `200`, `application/json`, `{"callWasSuccessful":true,"response":"<stdout>"}`                                                                                                                             |
+| kubectl fails                                                            | `200`, `application/json`, `{"callWasSuccessful":false,"error":"<stderr, else the message>"}`                                                                                                             |
 
 Before kubectl: `status`, `metadata.resourceVersion` and
 `metadata.annotations["kubectl.kubernetes.io/last-applied-configuration"]`
-removed; the object written as YAML to `<temp>/<32 hex>/resource.yaml`
+removed; the object written as YAML to `<real path of the temporary directory>/<32 hex>/resource.yaml`
 (`0600`), the directory removed afterwards. Arguments:
 `apply --kubeconfig <kc> --cache-dir <cache> -o json -f <file>`.
 

@@ -322,8 +322,9 @@ and compare the medians.
   does: the same fields left out, the same kubectl arguments in effect (JSON
   output included), the same answer on success, and the error the Electron
   build gives on failure. Where the Electron build's error quotes its own YAML
-  parser, for a manifest that is not one YAML object, the core MUST answer
-  with the same status and its own text naming the same cause.
+  parser, for a manifest that is not one YAML document (empty, `null`, not
+  YAML, or several documents), the core MUST answer with the same status and
+  its own text naming the same cause.
 - **FR-002**: The core MUST answer `PATCH /api/stack` of a cluster frame's host
   by patching the named resource of the frame's own cluster as the Electron
   build does: a JSON patch, in the named namespace when one is given, with

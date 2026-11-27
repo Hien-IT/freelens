@@ -75,7 +75,7 @@ once (R6).
  start ── no pin ──────────────────────────────────────────────► false
    │
    └─ mkdir dir ─ lock (wait: "Waiting for another Freelens process …")
-        ├─ version = bundled: copy bundled in ─ check (no version) ──► true / false
+        ├─ version = bundled: link (else copy) bundled in ─ check (no version) ──► true / false
         └─ check existing ── ok ──► true
                          └─ bad/absent ─ download ─ digest = pin? ── no ──► false (nothing left)
                                                               └─ yes ─ chmod, rename ─ check ──► true / false

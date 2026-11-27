@@ -92,12 +92,18 @@ certificate is in the lock (no rcgen, no openssl).
 - The certificate is made at each start, in memory, with `rcgen` on ring:
   ECDSA P-256, self-signed, `cA:true`, SAN IP `127.0.0.1` and `localhost`,
   valid one year, as the Electron build's but for its key type and the
-  renderer names, which no frame uses here. `rcgen` is a new crate, and so is
-  `yasna`, which it needs; `time`, `zeroize`, `ring` and `rustls-pki-types`
-  are locked already (Unverified until the dependency is added: the exact
-  crates it brings, which the implementation records from `cargo tree`). Made
-  by hand with ring, the certificate's DER would be code of our own to
-  review; shelling out to `openssl` would put a private key in a file.
+  renderer names, which no frame uses here. Verified when added (`rcgen`
+  0.14.10, `default-features = false`, features `crypto` and `ring`): the
+  build gains `rcgen`, `yasna` and hyper's `httpdate`, nothing else
+  (`cargo tree --locked -e normal`); `time`, `zeroize`, `ring` and
+  `rustls-pki-types` were locked already. `Cargo.lock` also records rcgen's
+  optional `x509-parser` and its dependencies (`asn1-rs`, `asn1-rs-derive`,
+  `asn1-rs-impl`, `bit-vec`, `data-encoding`, `der-parser`, `lazy_static`,
+  `minimal-lexical`, `nom`, `num-bigint`, `num-integer`, `oid-registry`,
+  `rusticata-macros`, `synstructure`), as Cargo locks optional dependencies;
+  none of them is built. Made by hand with ring, the certificate's DER would
+  be code of our own to review; shelling out to `openssl` would put a private
+  key in a file.
 - The checks and answers are those of the Electron build above, in the same
   order, over the request's `Host` (HTTP/1.1 has no `:authority`): a
   normalized path (R9 of spec 009), the host `127.0.0.1:<port>`, no `Origin`,
@@ -258,6 +264,24 @@ sharing a download directory, exclude each other (Inference: neither looks at
 anything but the lock directory). The bundled kubectl's path is
 `resources()/arm64/kubectl`, beside helm's.
 
+**Finding** (Verified by the first measurement of R13, T017, and by timing
+`kubectl version --client` from a shell): the first run of a kubectl file
+macOS has not run before takes 440 to 700 ms, whichever build or tool copied
+it (`cp`, `cp -c`, Node's `copyFile` with and without `COPYFILE_FICLONE`),
+and 23 to 37 ms afterwards; the bundled kubectl itself, already run by the
+check of `getPath`, takes 37 ms. A hard link to the bundled kubectl took
+358 ms on its first run. On the kind cluster, the first apply of the Tauri
+build spent 615 of its 713 ms (median) in the preparation, copy and check,
+against 599 ms in all for the Electron build.
+
+**Decision** (after that measurement): when the version is the bundled one,
+the core puts a hard link to the bundled kubectl into the version directory,
+and copies it, as the Electron build does, only where a link cannot be made,
+as across volumes or out of a translocated application. The file has the
+same content and path either way, so the Electron build finds what it
+expects; nothing writes through the link, since both builds replace the file
+only by a rename and copy only onto a missing path.
+
 ## R7. The download
 
 **Finding** (Verified, `main/fetch/download-binary.injectable.ts`,
@@ -292,8 +316,11 @@ own text, as R2 of spec 009 allows for the client.
 - kubectl runs with the version-matched path (R6), `--kubeconfig <proxy
   kubeconfig> --cache-dir <cache>` and the environment `{...process.env,
   KUBECACHEDIR: <cache>, FREELENS_PROXY_TOKEN}`; Node's `execFile` with no
-  option but `env`, so a 1 MiB limit on each output (Unverified: Node's
-  documented default) and no timeout; nothing kills it on a disconnect.
+  option but `env`, so a 1 MiB limit on each output and no timeout; nothing
+  kills it on a disconnect. Verified by running Node 24.22.1's `execFile`:
+  more than 1 MiB on stdout fails with `stdout maxBuffer length exceeded`, a
+  command that exits with an empty stderr with `Command failed: /bin/sh -c
+  exit 3\n`, and a missing file with `spawn <file> ENOENT`.
 - Create: `yaml.load` of the manifest (one document, else it throws),
   `status`, `metadata.resourceVersion` and the last-applied annotation
   removed, `yaml.dump`; written as `resource.yaml` (`0600`) in a fresh
@@ -320,21 +347,29 @@ own text, as R2 of spec 009 allows for the client.
   (`@hapi/subtext@8.1.5` `lib/index.js:204`,
   `Boom.badRequest('Invalid request payload JSON format')`); the error leaves
   `router.route`, and `main/freelens-proxy/freelens-proxy.ts:566-568` answers
-  `500` `Oops, something went wrong.\n<error>` (the error's text as `Error:
-  <message>`, Inference), for both routes.
+  `500` `Oops, something went wrong.\n<error>`, for both routes: Verified by
+  the `answers` mode of R13, which got `Oops, something went wrong.\nError:
+  Invalid request payload JSON format`. The same run got, byte for byte, the
+  Joi bodies the core's tests assert, `200` with `callWasSuccessful: false`
+  for a manifest kubectl refuses, and `500` `text/plain` with kubectl's
+  stderr for a patch of a missing resource. Its manifest files are under the
+  real path of the temporary directory (`/private/var/…`), as tempy resolves
+  it, which the core takes too.
 
 **Decision**: `kube_tools/applier.rs` ports each with the same arguments,
 files, modes, answers and statuses. Its kubectl runs with tokio's `Command`,
 the environment of FR-006: the shell sync's (`Clusters::shell()`), plus
 `KUBECACHEDIR` and the secret; the output limit is 1 MiB, as Node's, failing
 with Node's text; the error message when stderr is empty is Node's `Command
-failed: <file> <args…>` form (Unverified wording, compared in quickstart
-section 2). The YAML is read and written as a generic value with the core's
-YAML crate; a manifest that is not one object gets `500` with the core's own
-text (FR-001). The Joi `400` bodies are reproduced for the rules each route
-has, with Joi's messages for those rules (`"value" must be a string`,
-`"name" is required`, …), checked against the Electron build in quickstart
-section 2; no view sends PATCH, and the dock never sends a non-string.
+failed: <file> <args…>\n` form, both as Node writes them (Finding above). The
+YAML is read and written as a generic value with the core's YAML crate; a
+manifest that is not one document (empty, `null`, invalid or several) gets
+`500` with the core's own text (FR-001), while a scalar or a list goes to
+kubectl, as js-yaml loads it and the Electron build passes it on. The Joi
+`400` bodies are reproduced for the rules each route has, with Joi's messages
+for those rules (`"value" must be a string`, `"name" is required`, …), checked
+against the Electron build in quickstart section 2; no view sends PATCH, and
+the dock never sends a non-string.
 
 ## R9. The kube tools
 
@@ -420,6 +455,13 @@ kubeconfig:
   credentials and the secret.
 
 The figures go into `specs/baseline.md`.
+
+The hand steps of quickstart sections 2 and 5 on the Create panel gave the
+same results on both builds: several ConfigMaps `created`, then `configured`;
+a YAML error shown; nothing sent for an empty text or one of comments only;
+typed text kept while the kind container was stopped for longer than the 30 s
+status check and started again. The control was the Electron build of this
+branch, whose sources differ from `main` by one test file only.
 
 ## R14. Proving parity
 

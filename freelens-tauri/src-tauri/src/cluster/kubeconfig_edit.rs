@@ -9,21 +9,14 @@
 //! proper-lockfile, so that the two builds exclude each other on a file.
 
 use std::fs;
-use std::io;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::path::Path;
 
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::catalog::kubeconfig;
-
-/// A lock older than this is taken over (proper-lockfile's `stale`).
-pub const STALE: Duration = Duration::from_secs(10);
-/// Its holder touches it this often (`stale / 2`).
-pub const TOUCH_EVERY: Duration = Duration::from_secs(5);
-pub const HELD: &str = "Lock file is already being held";
+pub use crate::foundation::lockfile::{HELD, Lock};
 
 /// The answer of `cluster-kubeconfig-contexts` (`KubeconfigSummary`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -69,59 +62,6 @@ pub fn contexts(path: &Path, context_name: &str) -> Result<Summary, String> {
             .find(|context| context["name"] == context_name)
             .and_then(|context| text_of(&context["context"]["namespace"])),
     })
-}
-
-/// The directory `<real path>.lock`, held while it exists.
-pub struct Lock {
-    dir: PathBuf,
-    touch: tokio::task::JoinHandle<()>,
-}
-
-impl Lock {
-    /// Takes the lock of the file at `real` at once, or fails with
-    /// [`HELD`]; a stale one is taken over.
-    pub fn acquire(real: &Path) -> Result<Self, String> {
-        let mut dir = real.as_os_str().to_owned();
-        dir.push(".lock");
-        let dir = PathBuf::from(dir);
-        if let Err(error) = fs::create_dir(&dir) {
-            if error.kind() != io::ErrorKind::AlreadyExists {
-                return Err(error.to_string());
-            }
-            let modified = fs::metadata(&dir)
-                .and_then(|metadata| metadata.modified())
-                .map_err(|error| error.to_string())?;
-            let age = SystemTime::now()
-                .duration_since(modified)
-                .unwrap_or_default();
-            if age <= STALE {
-                return Err(HELD.into());
-            }
-            fs::remove_dir(&dir).map_err(|error| error.to_string())?;
-            fs::create_dir(&dir).map_err(|error| match error.kind() {
-                io::ErrorKind::AlreadyExists => HELD.to_string(),
-                _ => error.to_string(),
-            })?;
-        }
-        let touched = dir.clone();
-        let touch = tokio::spawn(async move {
-            let mut every =
-                tokio::time::interval_at(tokio::time::Instant::now() + TOUCH_EVERY, TOUCH_EVERY);
-            loop {
-                every.tick().await;
-                let _ =
-                    fs::File::open(&touched).and_then(|file| file.set_modified(SystemTime::now()));
-            }
-        });
-        Ok(Self { dir, touch })
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        self.touch.abort();
-        let _ = fs::remove_dir(&self.dir);
-    }
 }
 
 /// `remove-cluster-context-from-kubeconfig`: under the lock, drops the
@@ -173,7 +113,9 @@ pub async fn remove_context(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
 
     const TOKEN: &str = "some-secret-token";
 

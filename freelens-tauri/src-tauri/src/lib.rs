@@ -9,6 +9,7 @@ pub mod foundation;
 pub mod frames;
 pub mod frames_check;
 pub mod instance;
+pub mod kube_tools;
 pub mod messaging;
 pub mod options;
 pub mod routes;
@@ -38,6 +39,7 @@ pub struct Core {
     pub stores: Stores,
     pub catalog: Catalog,
     pub clusters: cluster::Clusters,
+    pub kube_tools: kube_tools::KubeTools,
 }
 
 /// The check runs whose channels the core registers.
@@ -111,6 +113,20 @@ fn build(
         stores.data_dir(),
         &version,
     )?;
+    // The kube tools of specs/010-main-kube-tools.
+    let kube_tools = kube_tools::KubeTools::new(
+        &clusters,
+        &catalog,
+        stores,
+        Arc::clone(log),
+        kube_tools::Paths {
+            bundled: foundation::paths::Environment::current(stores.data_dir()).bundled_binaries(),
+            // The real path, as tempy's `temporaryDirectory()` takes it.
+            temp: std::fs::canonicalize(std::env::temp_dir())
+                .unwrap_or_else(|_| std::env::temp_dir()),
+        },
+    );
+    kube_tools::register_channels(&mut channels, &kube_tools)?;
     if checks.messaging {
         messaging::check::register(&mut channels, announcements, Arc::clone(log))?;
     }
@@ -123,6 +139,7 @@ fn build(
         stores: stores.clone(),
         catalog,
         clusters,
+        kube_tools,
     })
 }
 
@@ -180,6 +197,7 @@ pub fn run() {
     let Core {
         messaging,
         clusters,
+        kube_tools,
         ..
     } = match register_core(
         checks,
@@ -225,7 +243,7 @@ pub fn run() {
     let starting = catalog.clone();
     let stopping = catalog.clone();
     let catalog_marks = options.catalog_dump.is_some();
-    let scenario_lists = options.scenario == Some(options::Scenario::Lists);
+    let scenario = options.scenario.map(options::Scenario::flag);
     let state = Arc::new(scheme::State {
         catalog,
         open_cluster: options.open_cluster,
@@ -253,6 +271,8 @@ pub fn run() {
     );
     // The /api-kube/ routes of the cluster frames (specs/009-main-cluster-connection).
     let added = added.and_then(|()| cluster::api_kube::register(&mut routes, &clusters));
+    // The /api/stack routes of the cluster frames (specs/010-main-kube-tools).
+    let added = added.and_then(|()| kube_tools::register_routes(&mut routes, &kube_tools));
     if let Err(error) = added {
         eprintln!("{error}");
         std::process::exit(1);
@@ -304,10 +324,10 @@ pub fn run() {
                     (checks.messaging, "messaging-check"),
                     (checks.frames, "frames-check"),
                     (catalog_marks, "catalog-marks"),
-                    (scenario_lists, "scenario=lists"),
                 ]
                 .into_iter()
                 .filter_map(|(on, name)| on.then_some(name))
+                .chain(scenario)
                 .collect();
                 let query = if runs.is_empty() {
                     String::new()
