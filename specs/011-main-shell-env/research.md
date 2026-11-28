@@ -311,8 +311,9 @@ Added for the surroundings: the join of R3; empty and repeated search path
 entries; a symbolic link named in the answer; spaces and `~` taken as they
 are; `PTYSHELL` and `zsh` as the last fallbacks; the JSON without `path`;
 the channel answered from the main window and from a cluster frame
-(`tests/foundation.rs`, through the messaging routes as the other channel
-tests do); a request that waits for a shell sync still running
+(`tests/shell_env.rs`, through the messaging routes of a core built with
+`register_core`, as `tests/cluster.rs` builds it, since the channel is
+registered after `Clusters`); a request that waits for a shell sync still running
 (`ShellEnv::start_with` with a slow script).
 
 `tests/shell_env.rs` gains the environment of a login shell: a script shell

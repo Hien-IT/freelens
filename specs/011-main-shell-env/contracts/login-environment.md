@@ -34,7 +34,8 @@ The caller reaches the handle as the other areas do, through
 2. Runs `shell` exactly as the shell sync runs it (`contracts/shell-sync.md`
    of spec 009): the same arguments and input for its kind, the marks, a new
    session and process group, the base plus the three overrides as its
-   environment, the 30 s limit.
+   environment, the shell sync's limit: 30 s, or in tests the limit
+   `ShellEnv::start_with` was given.
 3. On success: the parsed environment, the three overrides given back the
    base's values or removed, **not** merged into the base. `error` is `None`.
 4. On failure: `vars` is the base, `error` the shell sync's text for the

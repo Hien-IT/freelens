@@ -41,9 +41,9 @@ the dump file is written only when the flag names one.
 
 **Testing**: cargo unit tests in `src/foundation/terminal_shell.rs` and
 `src/foundation/shell_env.rs` with real files in a temporary directory;
-`tests/foundation.rs` for the channel through the messaging routes;
-`tests/shell_env.rs` for the environment of a login shell with script
-shells; `measure-shell-env.mjs` for SC-001, SC-002, SC-006 and SC-007
+`tests/shell_env.rs` for the channel through the messaging routes of a core
+built with `register_core`, and for the environment of a login shell with
+script shells; `measure-shell-env.mjs` for SC-001, SC-002, SC-006 and SC-007
 (R7 to R9).
 
 **Target Platform**: the Tauri build on macOS arm64; the Electron build
@@ -122,8 +122,8 @@ freelens-tauri/src-tauri/
 │       └── shell_env.rs             # shell_of + PTYSHELL, terminal_shell,
 │                                    # login_environment, groups (R2, R5, R6)
 └── tests/
-    ├── foundation.rs                # the channel from each kind of view
-    └── shell_env.rs                 # the environment of a login shell
+    └── shell_env.rs                 # the channel from each kind of view,
+                                     # the environment of a login shell
 
 freelens-tauri/ui/src/renderer/catalog.ts        # --scenario=shell-lookup (R7)
 
