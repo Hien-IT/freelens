@@ -192,7 +192,8 @@ the children).
 
 **Decision**: `specs/011-main-shell-env/measure-shell-env.mjs`, mode
 `lookup`, runs each build five times with a data directory of its own whose
-user store has no `shell`, and sends the same seven texts in the same order
+user store has no `shell` and an empty `syncKubeconfigEntries`, so that
+neither build reads a kubeconfig, and sends the same seven texts in the same order
 from the main window:
 
 | Case        | Text                       | Expected on a stock Mac     |
@@ -289,8 +290,11 @@ and writes `{ shell, environment, error }` as JSON to the path, once.
   `FREELENS_SC006=<shell>` and a fake token, and put a fixture directory
   first on `PATH`; scripts that exit 1, print nothing between marks, or sleep
   past the limit; and a path that does not exist. The user store of each run
-  sets `shell` to the case. Both builds start with the same environment from
-  the script, and neither reads the user's own startup files or `~/.kube`.
+  sets `shell` to the case and `syncKubeconfigEntries` to `[]`, and both
+  builds start with `KUBECONFIG=""`: changing `HOME` alone is not relied on to
+  keep them from the user's kubeconfig. Both builds start with the same
+  environment from the script, and neither reads the user's own startup files
+  or `~/.kube`.
 - The comparison drops what names the application itself: the `PATH` entries
   of its bundled and downloaded binaries, and variables whose names or values
   contain the application's bundle path or process id. Everything else must be
