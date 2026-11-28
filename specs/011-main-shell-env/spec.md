@@ -303,7 +303,7 @@ compare.
   Electron build gives them.
 - **FR-011**: The core MUST read the environment anew at each request, and a
   request that arrives before the shell sync ends MUST wait for it, no longer
-  than its time limit. Neither the environment nor the shell's output MUST be
+  than its time limit. The environment and the shell's output MUST NOT be
   logged. Reusing an environment per shell is spec 005's (FR-008 of spec
   005).
 
@@ -326,11 +326,11 @@ compare.
 
 ### Key Entities
 
-- **The lookup request**: the text, a string, possibly empty; sent by the
-  main window.
+- **The lookup request**: the text, a string, possibly empty; sent by any
+  view, in practice the main window.
 - **The lookup answer**: the shell a terminal would start, a string, never
-  empty when an account has a login shell or the environment has `SHELL`; and
-  the path of the file it would start, absent when there is none.
+  empty (FR-002 ends with `zsh`); and the path of the file it would start,
+  absent when there is none.
 - **The search path**: an ordered list of directories, from the environment
   the shell sync leaves.
 - **The environment of a login shell**: the shell it is of, its variables, and
@@ -347,8 +347,9 @@ compare.
   file that cannot be executed, a directory and a path that does not exist
   gives equal answers in both builds, field by field.
 - **SC-002**: Over 20 lookups of each of the default shell, a shell set by name
-  and a shell set by path, sent from a view after the shell sync has ended,
-  the median time from sending to the answer is no longer in the Tauri build
+  and a shell set by path in each of five runs, sent from a view after the
+  shell sync has ended, the median of the 100 times from sending to the
+  answer is no longer in the Tauri build
   than in the Electron build for each case, measured the same way on the same
   machine and recorded in `specs/baseline.md`.
 - **SC-003**: A review of the section "main-shell-env" of the channel list

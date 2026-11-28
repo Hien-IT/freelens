@@ -221,21 +221,46 @@ first three, timed (SC-002).
   `performance.timeOrigin + performance.now()` around it.
 - **Tauri**: `--scenario=shell-lookup` makes the main window page
   (`freelens-tauri/ui/src/renderer/catalog.ts`) send the same requests through
-  its own `requestFromChannel`, which posts to `/ipc/request`, and post a mark
-  through `/api/mark` after each one with the time it measured on the same
-  clock; each answer of the first pass is marked with its JSON in base64url,
-  which the script decodes.
+  its own `requestFromChannel`, which posts to `/ipc/request`, timing each on
+  the same clock. The page keeps the times and answers in memory and posts
+  its marks through `/api/mark` only after the last request, so that no mark
+  request runs during a timed one. `/api/mark` takes names of 1 to 40
+  characters of `[a-z0-9-]` (**Verified**, `src/scheme.rs`), so the marks
+  are:
 
-The medians per case and build go into `specs/baseline.md`.
+  | Mark                        | Meaning                                                    |
+  | --------------------------- | ---------------------------------------------------------- |
+  | `sl-r-<k>-<digest>-<clock>` | the answer to text `k` (1 to 7, in the order of the table) |
+  | `sl-<c>-<nn>-s-<clock>`     | request `nn` (00 to 19) of case `c` sent                   |
+  | `sl-<c>-<nn>-a-<clock>`     | its answer received                                        |
+  | `sl-done-<clock>`           | the scenario has ended                                     |
+
+  `c` is `d`, `n` or `p` for the default shell, by name and by path, and
+  `<clock>` the 13-digit wall clock. `<digest>` is FNV-1a 32-bit, as 8
+  lowercase hex digits, over the UTF-8 bytes of
+  `JSON.stringify([answer.shell, answer.path ?? null, Object.keys(answer).sort()])`,
+  so that a `path` member that is absent, `null` or empty gives different
+  digests. The script computes the same digest from the Electron build's
+  answer with the same function; on a difference it prints the Electron
+  answer and both digests, and the core's tests of the case give the detail.
+
+The median of each case and build, over the 100 times of five runs of 20,
+goes into `specs/baseline.md`.
 
 **Rationale**: Both builds are timed at the same layer, the renderer's request
 call, on the wall clock of the machine, as spec 010 times its applies. The
 cases cover every branch of R3 with paths every Mac has, and the first
 untimed request keeps the shell sync out of SC-002 in both builds, since the
 Electron build opens its window only after the shell sync
-(**Verified**, `start-application.injectable.ts`).
+(**Verified**, `start-application.injectable.ts`). The digest keeps every
+answer within the 40 characters of a mark without a route of its own, and a
+non-cryptographic hash needs no secure context in the page.
 
-**Alternatives considered**: Timing the hint in the Electron build's
+**Alternatives considered**: An answer's JSON in base64url (uppercase and `_`
+are not mark characters, and most answers pass 40 characters); a route of the
+core for the scenario's answers (core code for a measurement only); SHA-256
+through `crypto.subtle` (needs a secure context, which a page of the custom
+scheme may not be); timing the hint in the Electron build's
 preferences (the Tauri build has no such page, and rendering would be in the
 time); a cargo benchmark of the handler (leaves out the messaging, which is
 most of the time and differs between the builds); fixtures in a temporary
@@ -260,7 +285,7 @@ and writes `{ shell, environment, error }` as JSON to the path, once.
   extensions: <error>` (**Verified**,
   `main/kube-tools/kube-tools-for-extensions.injectable.ts`).
 - Fixtures: a directory used as `HOME` and `ZDOTDIR`, whose `.zshenv`,
-  `.zprofile`, `.bash_profile` and `config/fish/config.fish` export
+  `.zprofile`, `.bash_profile` and `.config/fish/config.fish` export
   `FREELENS_SC006=<shell>` and a fake token, and put a fixture directory
   first on `PATH`; scripts that exit 1, print nothing between marks, or sleep
   past the limit; and a path that does not exist. The user store of each run

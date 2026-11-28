@@ -43,9 +43,10 @@ node specs/011-main-shell-env/measure-shell-env.mjs lookup 5
 Expected:
 
 - for each of the seven texts of research R7, the answers of the two builds
-  are equal, field by field, in every run;
-- for the default shell, `zsh` and `/bin/zsh`, the median over the runs'
-  20 requests is no longer in the Tauri build than in the Electron build.
+  have the same digest in every run;
+- for the default shell, `zsh` and `/bin/zsh`, the median of the 100 times
+  (five runs of 20 requests) is no longer in the Tauri build than in the
+  Electron build.
 
 Record the medians in `specs/baseline.md`.
 
