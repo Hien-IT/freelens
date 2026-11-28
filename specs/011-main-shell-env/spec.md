@@ -382,8 +382,10 @@ compare.
   macOS.
 - The shell a terminal starts in the Electron build (`get-user-shell` of
   `main/kube-tools`) is chosen by the same rule as the lookup's shell, so the
-  answer names the shell spec 005's terminals will start. The shell the shell
-  sync runs stays as spec 009 defines it.
+  answer names the shell spec 005's terminals will start. The Electron build's
+  shell sync falls back to the same default shell, `PTYSHELL` included, which
+  `contracts/shell-sync.md` of spec 009 leaves out; the core's shell sync
+  follows the Electron build here too (research R2 of the plan).
 - In the Electron build, the shell sync runs while the application loads, and
   the main window opens only after it ends (`start-application.injectable.ts`
   of `packages/technical-features/application`), so every lookup sees the
