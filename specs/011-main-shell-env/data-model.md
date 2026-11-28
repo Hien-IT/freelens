@@ -38,11 +38,11 @@ written as the candidate, never resolved (FR-003).
 
 ## The environment of a login shell (`LoginEnvironment`)
 
-| Field   | Type             | Rule                                                                                        |
-| ------- | ---------------- | ------------------------------------------------------------------------------------------- |
-| `shell` | string           | the shell it was read for                                                                   |
-| `vars`  | `Arc<Env>`       | the shell's printed environment, overrides reset, unmerged; or the shell sync's environment |
-| `error` | string, optional | the shell sync's failure text when `vars` is the shell sync's environment (FR-010)          |
+| Field   | Type             | Rule                                                                                               |
+| ------- | ---------------- | -------------------------------------------------------------------------------------------------- |
+| `shell` | string           | the shell it was read for                                                                          |
+| `vars`  | `Arc<Env>`       | the shell's printed environment, overrides reset, unmerged; or the shell sync's merged environment |
+| `error` | string, optional | the shell sync's failure text when `vars` is the shell sync's environment (FR-010)                 |
 
 Read anew at each call (FR-011). Never logged, never sent to a view.
 
@@ -50,17 +50,18 @@ Read anew at each call (FR-011). Never logged, never sent to a view.
 
 The existing handle of spec 009, changed in one field:
 
-| Field                    | Before                      | After                                                                  |
-| ------------------------ | --------------------------- | ---------------------------------------------------------------------- |
-| process groups of shells | `group: Mutex<Option<i32>>` | `groups: Mutex<HashSet<i32>>`: the shell sync's and every read's shell |
+| Field                    | Before                      | After                                                                                                                 |
+| ------------------------ | --------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| process groups of shells | `group: Mutex<Option<i32>>` | `groups: Mutex<HashSet<i32>>`: the shell sync's and every read's shell                                                |
+| a read's base            | none                        | `own: Mutex<Option<Arc<Env>>>`: the core's own environment with the synced `PATH`, set before the shell sync's result |
 
 ### States of one read
 
 ```text
 waiting for the shell sync ──► running the shell ──► read      (vars: printed, error: none)
                                        │
-                                       ├──► failed    (vars: base, error: spawn / exit / blocked)
-                                       └──► timed out (group killed; vars: base, error: timeout)
+                                       ├──► failed    (vars: merged, error: spawn / exit / blocked)
+                                       └──► timed out (group killed; vars: merged, error: timeout)
 ```
 
 A read's process group is in `groups` while the shell runs, and leaves it

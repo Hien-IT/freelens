@@ -109,6 +109,9 @@ frame names only its own cluster.
 
 ## main-shell-env
 
+Every row is answered by the core in 011 (`src/foundation/terminal_shell.rs`),
+for every view.
+
 | Channel                  | Kind | Dir | Electron                                                                          | Values                        |
 | ------------------------ | ---- | --- | --------------------------------------------------------------------------------- | ----------------------------- |
 | `look-up-terminal-shell` | req  | v→m | `features/terminal-shell-lookup/main/handle-look-up-terminal-shell.injectable.ts` | `string` → `{ shell, path? }` |

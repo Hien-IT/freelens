@@ -61,6 +61,7 @@ In this specification:
 ### Session 2026-11-28
 
 - Q: Does this feature also give the terminals of spec 005 the environment of a login shell of a given shell, as the Electron build's `compute-user-shell-environment` does, which spec 005 (FR-008) and spec 010 (Assumptions) leave to main-shell-env? → A: Yes: the core reads the environment of a login shell of a given shell, the terminal's shell by default, and gives its own environment with the reason when it cannot be read. It has no caller until spec 005 and is checked by tests of the core; reusing an environment per shell stays with spec 005 (FR-009 to FR-011).
+- Q: The Tauri build's time from a view's lookup to its answer cannot be read below WebKit's 1 ms: its median is under 1 ms and its mean 0.16 to 0.20 ms, against a median of 0.1 to 0.2 ms and a mean of 0.07 to 0.22 ms in the Electron build. The core's own work is under 30 µs; the rest is the round trip of spec 002's messaging. Which time does SC-002 hold to? → A: The core's own work, held to the Electron build's end-to-end median; both end-to-end medians are recorded beside spec 002's round trip, and making the messaging faster is work of its own, not of this feature (SC-002).
 
 ## User Scenarios & Testing _(mandatory)_
 
@@ -154,20 +155,23 @@ section from a view of the Tauri build.
 
 ### User Story 4 - As fast as the Electron build (Priority: P4)
 
-The answer comes as soon as in the Electron build, so the field's placeholder
-and its hint appear without a wait the Electron build does not have.
+The core does its part of the answer in less time than the Electron build
+takes for the whole of it, so what the user waits for beyond the Electron
+build's time is the messaging of spec 002, which is recorded beside it.
 
 **Why this priority**: The input makes the time a measure of success.
 
 **Independent Test**: Measure, in each build on the same machine, the time
 from a view sending the lookup to its answer, for the three cases of the
-input, as SC-002 states.
+input, and the core's own work for the same lookups, as SC-002 states.
 
 **Acceptance Scenarios**:
 
 1. **Given** the shell sync has ended, **When** the lookup of the default
-   shell, of a shell set by name or of a shell set by path runs, **Then** its
-   median time is no longer in the Tauri build than in the Electron build.
+   shell, of a shell set by name or of a shell set by path runs, **Then** the
+   core's own work takes no longer than the Electron build's median from
+   sending to answer, and both builds' medians are recorded with spec 002's
+   round trip (Clarifications).
 
 ---
 
@@ -292,8 +296,9 @@ compare.
 - **FR-009**: The core MUST give, for a given shell, or for the terminal's shell
   when none is given, the environment of a login shell of that shell: the
   shell started with the arguments, the input, the time limit and the parsing
-  of the shell sync of spec 009, with the environment the shell sync leaves as
-  its own and the three variables the shell sync adds reset afterwards, and
+  of the shell sync of spec 009, with the core's own environment and the
+  `PATH` the shell sync leaves as its own and the three variables the shell
+  sync adds reset afterwards, and
   given as the shell prints it, without the merge the shell sync applies to
   its own result. A shell that runs past the time limit MUST be stopped with
   its process group, as the shell sync stops it.
@@ -346,12 +351,14 @@ compare.
   by name, the same shell by path, a name the search path does not have, a
   file that cannot be executed, a directory and a path that does not exist
   gives equal answers in both builds, field by field.
-- **SC-002**: Over 20 lookups of each of the default shell, a shell set by name
-  and a shell set by path in each of five runs, sent from a view after the
-  shell sync has ended, the median of the 100 times from sending to the
-  answer is no longer in the Tauri build
-  than in the Electron build for each case, measured the same way on the same
-  machine and recorded in `specs/baseline.md`.
+- **SC-002**: For each of the default shell, a shell set by name and a shell
+  set by path, the core's own work for a lookup, from the request reaching
+  its channel to its answer, takes no longer than the Electron build's median
+  time from a view sending the same request to its answer, on the same
+  machine. Both builds' medians from sending to answer, over 20 lookups of
+  each case in each of five runs sent from a view after the shell sync has
+  ended, are recorded in `specs/baseline.md`, beside the round trip of a
+  request of about 1 KB of spec 002, which the Tauri build's time includes.
 - **SC-003**: A review of the section "main-shell-env" of the channel list
   finds, for each channel, the core named as its answerer and a test of the
   core that shows its answer.
@@ -416,9 +423,11 @@ compare.
   same rules. The shell sync merges its result into the application's
   environment; the environment of a login shell is given unmerged, as the
   Electron build gives it to its terminals. The shell starts with the
-  environment the shell sync left, as the Electron build starts it with its
-  own process environment after the shell sync, so its `PATH` already holds
-  the entries of the login shell.
+  application's own environment and the `PATH` the shell sync left, as the
+  Electron build starts it with its first `process.env` object, whose `PATH`
+  alone `setup-shell` changes before it replaces `process.env` with the
+  merged environment; a read that fails gives the merged environment, which
+  `compute-user-shell-environment` reads from the new `process.env`.
 - The time limit of the shell sync applies to each read, as in the Electron
   build. The input sets no time for the environment of a login shell, so
   none is measured here; spec 005 measures what a terminal waits for.

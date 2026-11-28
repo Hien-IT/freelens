@@ -104,6 +104,10 @@ fn build(
             .unwrap_or_else(|| catalog::CatalogLog::new(Arc::clone(log), false)),
     )?;
     let clusters = cluster::Clusters::new(&catalog, channels.sender(), Arc::clone(log));
+    // The lookup of the terminal's shell, on the shell sync that `run()` hands
+    // to `Clusters` before any view exists (specs/011-main-shell-env).
+    let shells = clusters.clone();
+    foundation::terminal_shell::register(&mut channels, move || shells.shell())?;
     let watches = cluster::watch::register(&mut channels, &clusters, &frames, &catalog)?;
     clusters.set_watches(watches);
     cluster::channels::register(
@@ -225,6 +229,41 @@ pub fn run() {
         messaging.sender().dump_to(path.clone());
     }
     clusters.set_shell(shell.clone());
+    // `--shell-env-dump`: the environment of a login shell of the terminal's
+    // shell, as the kube tools compose it without a cluster, once, for the
+    // measurements of specs/011-main-shell-env (research R8).
+    if let Some(path) = options.shell_env_dump.clone() {
+        let (shell, stores, kube_tools, log) = (
+            shell.clone(),
+            stores.clone(),
+            kube_tools.clone(),
+            Arc::clone(&log),
+        );
+        tauri::async_runtime::spawn(async move {
+            shell.vars().await;
+            let preferences = stores.preferences();
+            let read = shell
+                .login_environment(&foundation::shell_env::terminal_shell(&preferences))
+                .await;
+            let environment = kube_tools.environment(
+                &read.vars,
+                &kube_tools.without_cluster(),
+                None,
+                preferences.https_proxy.as_deref(),
+            );
+            let dump = serde_json::json!({
+                "shell": read.shell,
+                "environment": environment,
+                "error": read.error,
+            });
+            if let Err(error) = std::fs::write(&path, dump.to_string()) {
+                log(&format!(
+                    "[SHELL-ENV]: could not write {}: {error}",
+                    path.display()
+                ));
+            }
+        });
+    }
     let quitting = clusters.clone();
     // Closes the queues of the views that are gone without waiting for a
     // poll or a send, so that the frame record forgets a closed frame within

@@ -204,7 +204,9 @@ timeout, and gives no process to kill on quit (FR-024).
 `features/user-preferences/main/shell-setting.injectable.ts`):
 
 - The shell is the `shell` setting, else the user's login shell
-  (`os.userInfo().shell`), else `$SHELL`, else `zsh` on macOS.
+  (`os.userInfo().shell`), else `$SHELL`, else `zsh` on macOS. Spec 011 added
+  `$PTYSHELL` between `$SHELL` and `zsh`, as the Electron build's
+  `default-shell.injectable.ts` reads it for the shell sync too.
 - It runs detached (a new session) with arguments chosen by the shell's base
   name: `-l -i -c <command>` for bash, sh, zsh and the rest; `-l -c <command>`
   for fish; `-l` with the command on stdin for csh and tcsh; `-Login` with a

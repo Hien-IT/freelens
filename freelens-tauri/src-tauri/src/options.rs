@@ -33,16 +33,23 @@ pub struct LaunchOptions {
     /// file, one JSON line each, resolved against the working directory; for
     /// measurements and tests (`specs/008-main-catalog`, research R12).
     pub catalog_dump: Option<PathBuf>,
-    /// `--scenario=lists` or `--scenario=apply`: the pages run the scenario
-    /// themselves and mark each step with the wall clock, for measurements
-    /// (`specs/009-main-cluster-connection`, research R15;
-    /// `specs/010-main-kube-tools`, research R13).
+    /// `--scenario=lists`, `--scenario=apply` or `--scenario=shell-lookup`:
+    /// the pages run the scenario themselves and mark each step with the wall
+    /// clock, for measurements (`specs/009-main-cluster-connection`, research
+    /// R15; `specs/010-main-kube-tools`, research R13;
+    /// `specs/011-main-shell-env`, research R7).
     pub scenario: Option<Scenario>,
     /// `--messages-dump=<path>`: appends every message the core sends to this
     /// file, one JSON line each, resolved against the working directory; for
     /// measurements and tests (`specs/009-main-cluster-connection`, research
     /// R17).
     pub messages_dump: Option<PathBuf>,
+    /// `--shell-env-dump=<path>`: once the shell sync has ended, writes the
+    /// environment of a login shell of the terminal's shell, composed as the
+    /// kube tools compose it without a cluster, to this file, once, resolved
+    /// against the working directory; for measurements
+    /// (`specs/011-main-shell-env`, research R8).
+    pub shell_env_dump: Option<PathBuf>,
 }
 
 /// A scenario the pages run for measurements.
@@ -53,6 +60,9 @@ pub enum Scenario {
     /// Open the cluster and apply two ConfigMaps from its frame
     /// (`specs/010-main-kube-tools`, research R13).
     Apply,
+    /// Time `look-up-terminal-shell` from the main window
+    /// (`specs/011-main-shell-env`, research R7).
+    ShellLookup,
 }
 
 impl Scenario {
@@ -61,6 +71,7 @@ impl Scenario {
         match self {
             Self::Lists => "scenario=lists",
             Self::Apply => "scenario=apply",
+            Self::ShellLookup => "scenario=shell-lookup",
         }
     }
 }
@@ -93,6 +104,7 @@ where
     let mut catalog_dump = None;
     let mut scenario = None;
     let mut messages_dump = None;
+    let mut shell_env_dump = None;
 
     for arg in args {
         match arg.split_once('=') {
@@ -107,8 +119,11 @@ where
             Some(("--catalog-dump", path)) => catalog_dump = Some(cwd.join(path)),
             Some(("--scenario", "lists")) => scenario = Some(Scenario::Lists),
             Some(("--scenario", "apply")) => scenario = Some(Scenario::Apply),
+            Some(("--scenario", "shell-lookup")) => scenario = Some(Scenario::ShellLookup),
             Some(("--messages-dump", "")) => return Err(OptionsError::MissingValue(arg)),
             Some(("--messages-dump", path)) => messages_dump = Some(cwd.join(path)),
+            Some(("--shell-env-dump", "")) => return Err(OptionsError::MissingValue(arg)),
+            Some(("--shell-env-dump", path)) => shell_env_dump = Some(cwd.join(path)),
             None if arg == "--messaging-check" => messaging_check = true,
             None if arg == "--frames-check" => frames_check = true,
             None if [
@@ -118,6 +133,7 @@ where
                 "--catalog-dump",
                 "--scenario",
                 "--messages-dump",
+                "--shell-env-dump",
             ]
             .contains(&arg.as_str()) =>
             {
@@ -136,6 +152,7 @@ where
         catalog_dump,
         scenario,
         messages_dump,
+        shell_env_dump,
     })
 }
 
@@ -265,6 +282,30 @@ mod tests {
                 Err(OptionsError::MissingValue(arg.into()))
             );
         }
+    }
+
+    #[test]
+    fn shell_env_dump_is_resolved_against_the_working_directory() {
+        assert_eq!(parse_args(&[]).unwrap().shell_env_dump, None);
+        assert_eq!(
+            parse_args(&["--shell-env-dump=out/shell-env.json"])
+                .unwrap()
+                .shell_env_dump,
+            Some(PathBuf::from("/work/out/shell-env.json"))
+        );
+        for arg in ["--shell-env-dump", "--shell-env-dump="] {
+            assert_eq!(
+                parse_args(&[arg]),
+                Err(OptionsError::MissingValue(arg.into()))
+            );
+        }
+    }
+
+    #[test]
+    fn scenario_names_shell_lookup() {
+        let scenario = parse_args(&["--scenario=shell-lookup"]).unwrap().scenario;
+        assert_eq!(scenario, Some(Scenario::ShellLookup));
+        assert_eq!(Scenario::ShellLookup.flag(), "scenario=shell-lookup");
     }
 
     #[test]

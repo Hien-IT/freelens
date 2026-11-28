@@ -16,6 +16,7 @@ pub mod paths;
 pub mod shell_env;
 pub mod sync_box;
 pub mod templates;
+pub mod terminal_shell;
 
 use std::time::Duration;
 

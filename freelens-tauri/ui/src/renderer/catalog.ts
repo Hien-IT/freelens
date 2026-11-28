@@ -27,6 +27,7 @@ import {
 } from "./cluster-channels";
 import { markNow } from "./kube-list";
 import { currentVisibleClusterChannel, startMessaging } from "./messaging";
+import { runShellLookupScenario } from "./shell-lookup";
 
 import type { RequestChannel } from "@freelensapp/messaging";
 
@@ -100,6 +101,14 @@ void messaging.then((di) =>
 async function request<Req, Res>(channel: RequestChannel<Req, Res>, payload: Req): Promise<Res> {
   const di = await messaging;
   return di.inject(requestFromChannelInjectionToken)(channel, payload);
+}
+
+// With `--scenario=shell-lookup`, the page times `look-up-terminal-shell`
+// (specs/011-main-shell-env, research R7).
+if (query.get("scenario") === "shell-lookup") {
+  void runShellLookupScenario(request).catch((error: unknown) =>
+    console.error("[SHELL-LOOKUP]: the scenario failed:", error),
+  );
 }
 
 /** Names the visible cluster to the core, or none (FR-014, FR-017). */

@@ -52,9 +52,10 @@ unchanged.
 **Project Type**: desktop application; one new file and changes in the
 existing Rust crate, and a scenario in the Tauri build's main window page.
 
-**Performance Goals**: the median time from the view's request to its answer,
-for the default shell, a shell by name and one by path, no longer in the
-Tauri build than in the Electron build (SC-002).
+**Performance Goals**: the core's own work for a lookup of the default
+shell, a shell by name and one by path no longer than the Electron build's
+median from a view's request to its answer; both builds' end-to-end medians
+recorded beside spec 002's round trip (SC-002, research R7).
 
 **Constraints**: the lookup starts no process and writes no file; the answer
 is the same text as the Electron build's; the environment of a login shell

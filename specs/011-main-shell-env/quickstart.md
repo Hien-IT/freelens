@@ -44,11 +44,19 @@ Expected:
 
 - for each of the seven texts of research R7, the answers of the two builds
   have the same digest in every run;
-- for the default shell, `zsh` and `/bin/zsh`, the median of the 100 times
-  (five runs of 20 requests) is no longer in the Tauri build than in the
-  Electron build.
+- for the default shell, `zsh` and `/bin/zsh`, the core's own work per
+  lookup, which
 
-Record the medians in `specs/baseline.md`.
+  ```sh
+  cd freelens-tauri/src-tauri
+  cargo test --release --lib lookup_handler_time -- --ignored --nocapture
+  ```
+
+  prints, is no longer than the Electron build's median of the 100 times
+  (five runs of 20 requests) from sending to answer.
+
+Record both builds' medians and the core's own work in `specs/baseline.md`,
+beside the round trip of about 1 KB of spec 002.
 
 ## 3. The environment of a login shell (SC-006, SC-007)
 

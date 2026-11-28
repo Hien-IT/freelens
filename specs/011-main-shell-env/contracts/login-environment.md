@@ -29,8 +29,12 @@ The caller reaches the handle as the other areas do, through
 
 ## Behaviour
 
-1. Waits for the shell sync to end (at most its 30 s limit), and takes its
-   environment as the base.
+1. Waits for the shell sync to end (at most its 30 s limit), and takes as
+   the base the core's own environment with the `PATH` the shell sync left:
+   the shell's entries then the core's, or the core's own `PATH` when the
+   shell sync failed. The shell sync's other variables and its `LANG` are
+   not in it, as they are not in the first `process.env` object of the
+   Electron build, which its reads start the shell with.
 2. Runs `shell` exactly as the shell sync runs it (`contracts/shell-sync.md`
    of spec 009): the same arguments and input for its kind, the marks, a new
    session and process group, the base plus the three overrides as its
@@ -38,8 +42,9 @@ The caller reaches the handle as the other areas do, through
    `ShellEnv::start_with` was given.
 3. On success: the parsed environment, the three overrides given back the
    base's values or removed, **not** merged into the base. `error` is `None`.
-4. On failure: `vars` is the base, `error` the shell sync's text for the
-   failure:
+4. On failure: `vars` is the shell sync's merged environment
+   (`ShellEnv::vars()`), as the Electron build falls back to its replaced
+   `process.env`, and `error` the shell sync's text for the failure:
 
 | Situation                                      | `error` begins with                                                        |
 | ---------------------------------------------- | -------------------------------------------------------------------------- |

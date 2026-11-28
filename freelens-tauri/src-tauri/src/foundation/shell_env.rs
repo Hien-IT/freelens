@@ -9,7 +9,7 @@
 //! credential plugins and, later, kubectl, helm and the terminals. The core's
 //! own process environment is never changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,6 +22,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 use crate::messaging::{Log, MessageChannel, QueueEvent, Sender, View};
+use crate::stores::Preferences;
 
 /// An environment, as Node's `process.env` holds one.
 pub type Env = HashMap<String, String>;
@@ -229,12 +230,36 @@ fn new_mark() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
+/// The process group of a running shell, in the set `ShellEnv::stop` kills
+/// until the shell ends or is killed.
+struct Tracked<'a> {
+    groups: &'a Mutex<HashSet<i32>>,
+    pid: Option<i32>,
+}
+
+impl<'a> Tracked<'a> {
+    fn new(groups: &'a Mutex<HashSet<i32>>, pid: Option<i32>) -> Self {
+        if let Some(pid) = pid {
+            groups.lock().expect("the shell lock").insert(pid);
+        }
+        Self { groups, pid }
+    }
+}
+
+impl Drop for Tracked<'_> {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            self.groups.lock().expect("the shell lock").remove(&pid);
+        }
+    }
+}
+
 /// Runs the shell and gives its environment, or the failure's text.
 async fn compute(
     shell: &str,
     core: &Env,
     limit: Duration,
-    group: &Mutex<Option<i32>>,
+    groups: &Mutex<HashSet<i32>>,
 ) -> Result<Env, String> {
     let mark = new_mark();
     let call = invocation(shell, &mark);
@@ -264,7 +289,7 @@ async fn compute(
         .spawn()
         .map_err(|error| spawn_failure(shell, &error.to_string(), "", ""))?;
     let pid = child.id().map(|pid| pid as i32);
-    *group.lock().expect("the shell lock") = pid;
+    let tracked = Tracked::new(groups, pid);
 
     let mut stdin = child.stdin.take().expect("a piped stdin");
     let mut stdout = child.stdout.take().expect("a piped stdout");
@@ -311,12 +336,12 @@ async fn compute(
             kill_group(pid);
             let _ = child.wait().await;
             reading.abort();
-            *group.lock().expect("the shell lock") = None;
+            drop(tracked);
             return Err(timeout_failure(&text(&out), &text(&err)));
         }
     };
     let _ = reading.await;
-    *group.lock().expect("the shell lock") = None;
+    drop(tracked);
     let (stdout, stderr) = (text(&out), text(&err));
     let status =
         status.map_err(|error| spawn_failure(shell, &error.to_string(), &stdout, &stderr))?;
@@ -367,19 +392,39 @@ pub fn user_shell() -> Option<String> {
     None
 }
 
-/// The shell to run: the `shell` setting, else the user's login shell, else
-/// `$SHELL`, else `zsh`.
+/// The shell to run, as the Electron build chooses it for its lookup, its
+/// terminals and its shell sync: the setting, else the login shell, else
+/// `SHELL`, else `PTYSHELL`, else `zsh`; an empty value counts as none.
+pub fn choose_shell(
+    setting: Option<&str>,
+    login: Option<&str>,
+    shell: Option<&str>,
+    ptyshell: Option<&str>,
+) -> String {
+    [setting, login, shell, ptyshell]
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
+        .unwrap_or("zsh")
+        .to_string()
+}
+
+/// [`choose_shell`] with the account's login shell and the core's own
+/// `SHELL` and `PTYSHELL`, read anew at each call.
 pub fn shell_of(setting: Option<&str>) -> String {
-    setting
-        .filter(|shell| !shell.is_empty())
-        .map(str::to_string)
-        .or_else(user_shell)
-        .or_else(|| {
-            std::env::var("SHELL")
-                .ok()
-                .filter(|shell| !shell.is_empty())
-        })
-        .unwrap_or_else(|| "zsh".into())
+    let var = |name| std::env::var(name).ok();
+    choose_shell(
+        setting,
+        user_shell().as_deref(),
+        var("SHELL").as_deref(),
+        var("PTYSHELL").as_deref(),
+    )
+}
+
+/// The shell a terminal starts now: the saved setting, else the user's
+/// default shell (specs/011-main-shell-env/contracts/login-environment.md).
+pub fn terminal_shell(preferences: &Preferences) -> String {
+    shell_of(preferences.shell.as_deref())
 }
 
 /// The first preferred language of macOS, as Chromium's locale reads it.
@@ -414,9 +459,29 @@ fn without_proxy(mut env: Env) -> Env {
 struct Inner {
     vars: watch::Sender<Option<Arc<Env>>>,
     failure: Mutex<Option<String>>,
-    group: Mutex<Option<i32>>,
+    /// The process groups of the shell sync's shell and of every shell read
+    /// for a terminal while it runs.
+    groups: Mutex<HashSet<i32>>,
+    /// The shell sync's limit, which every read keeps too.
+    limit: Duration,
+    /// The core's own environment with the synced `PATH`: what a read starts
+    /// its shell with, as the Electron build starts it with its first
+    /// `process.env`, whose `PATH` alone `setup-shell` changes before it
+    /// replaces `process.env` with the merged one. `None` for `ready`.
+    own: Mutex<Option<Arc<Env>>>,
     main_loaded: AtomicBool,
     sender: Mutex<Option<Sender>>,
+}
+
+/// The environment of a login shell read for a terminal
+/// (`specs/011-main-shell-env/contracts/login-environment.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoginEnvironment {
+    pub shell: String,
+    pub vars: Arc<Env>,
+    /// The shell sync's failure text when `vars` is the shell sync's
+    /// environment.
+    pub error: Option<String>,
 }
 
 /// The login shell's environment, shared and read-only
@@ -427,12 +492,14 @@ pub struct ShellEnv {
 }
 
 impl ShellEnv {
-    fn with(vars: Option<Arc<Env>>) -> Self {
+    fn with(vars: Option<Arc<Env>>, limit: Duration) -> Self {
         Self {
             inner: Arc::new(Inner {
                 vars: watch::channel(vars).0,
                 failure: Mutex::new(None),
-                group: Mutex::new(None),
+                groups: Mutex::new(HashSet::new()),
+                limit,
+                own: Mutex::new(None),
                 main_loaded: AtomicBool::new(false),
                 sender: Mutex::new(None),
             }),
@@ -442,7 +509,7 @@ impl ShellEnv {
     /// An environment known at once, with no shell run: for tests, and until
     /// the core's own shell sync is started.
     pub fn ready(vars: Env) -> Self {
-        Self::with(Some(Arc::new(vars)))
+        Self::with(Some(Arc::new(vars)), LIMIT)
     }
 
     /// Starts the shell sync on the async runtime and returns at once.
@@ -453,22 +520,28 @@ impl ShellEnv {
     /// `start` with the shell, the core's environment, the locale and the
     /// limit given, for tests.
     pub fn start_with(shell: String, core: Env, locale: String, limit: Duration, log: Log) -> Self {
-        let shell_env = Self::with(None);
+        let shell_env = Self::with(None, limit);
         let running = shell_env.clone();
         tokio::spawn(async move {
             log("🐚 Syncing shell environment");
-            let merged = match compute(&shell, &core, limit, &running.inner.group).await {
+            let (merged, own) = match compute(&shell, &core, limit, &running.inner.groups).await {
                 Ok(env) => {
                     log("[SHELL-SYNC]: Synced shell env");
-                    merge(env, &core, &locale)
+                    let merged = merge(env, &core, &locale);
+                    let mut own = core;
+                    if let Some(path) = merged.get("PATH") {
+                        own.insert("PATH".into(), path.clone());
+                    }
+                    (merged, own)
                 }
                 Err(error) => {
                     log(&format!("[SHELL-SYNC]: {error}"));
                     *running.inner.failure.lock().expect("the failure lock") = Some(error);
                     running.deliver_failure();
-                    core
+                    (core.clone(), core)
                 }
             };
+            *running.inner.own.lock().expect("the shell lock") = Some(Arc::new(own));
             let _ = running.inner.vars.send(Some(Arc::new(merged)));
         });
         shell_env
@@ -489,9 +562,41 @@ impl ShellEnv {
         self.inner.failure.lock().expect("the failure lock").take()
     }
 
-    /// Kills the shell if it still runs.
+    /// The environment of a login shell of `shell` for a terminal, read anew
+    /// once the shell sync has ended: the shell run as the shell sync runs
+    /// it, on the core's own environment with the synced `PATH`, and given
+    /// unmerged; or the shell sync's merged environment and the reason, as
+    /// `compute-user-shell-environment` falls back to `process.env`. Logs
+    /// nothing.
+    pub async fn login_environment(&self, shell: &str) -> LoginEnvironment {
+        let merged = self.vars().await;
+        let own = self.inner.own.lock().expect("the shell lock").clone();
+        let base = own.unwrap_or_else(|| Arc::clone(&merged));
+        let (vars, error) = match compute(shell, &base, self.inner.limit, &self.inner.groups).await
+        {
+            Ok(vars) => (Arc::new(vars), None),
+            Err(error) => (merged, Some(error)),
+        };
+        LoginEnvironment {
+            shell: shell.into(),
+            vars,
+            error,
+        }
+    }
+
+    /// Kills every shell still running: the shell sync's and the reads'.
     pub fn stop(&self) {
-        kill_group(*self.inner.group.lock().expect("the shell lock"));
+        let groups: Vec<i32> = self
+            .inner
+            .groups
+            .lock()
+            .expect("the shell lock")
+            .iter()
+            .copied()
+            .collect();
+        for pid in groups {
+            kill_group(Some(pid));
+        }
     }
 
     /// Sends the failure to the main window once its page has loaded, as the
@@ -768,5 +873,57 @@ mod tests {
         let default = shell_of(None);
         assert!(!default.is_empty());
         assert_eq!(shell_of(Some("")), default);
+    }
+
+    // The chooser of the lookup, the terminal and the shell sync
+    // (specs/011-main-shell-env, research R2).
+
+    #[test]
+    fn a_setting_that_is_not_empty_wins() {
+        let shell = choose_shell(
+            Some("fish"),
+            Some("/bin/bash"),
+            Some("/bin/zsh"),
+            Some("/bin/sh"),
+        );
+        assert_eq!(shell, "fish");
+    }
+
+    #[test]
+    fn an_empty_or_missing_setting_gives_the_login_shell() {
+        for setting in [None, Some("")] {
+            let shell = choose_shell(setting, Some("/bin/bash"), Some("/bin/zsh"), None);
+            assert_eq!(shell, "/bin/bash");
+        }
+    }
+
+    #[test]
+    fn no_login_shell_gives_shell_then_ptyshell_then_zsh() {
+        assert_eq!(
+            choose_shell(None, None, Some("/bin/zsh"), Some("/bin/sh")),
+            "/bin/zsh"
+        );
+        assert_eq!(
+            choose_shell(None, Some(""), Some(""), Some("/bin/sh")),
+            "/bin/sh"
+        );
+        assert_eq!(choose_shell(None, None, None, Some("/bin/sh")), "/bin/sh");
+        assert_eq!(choose_shell(None, None, None, None), "zsh");
+        assert_eq!(choose_shell(Some(""), Some(""), Some(""), Some("")), "zsh");
+    }
+
+    #[test]
+    fn the_terminal_s_shell_is_the_saved_setting_else_the_default() {
+        let saved = |shell: Option<&str>| {
+            let mut model = serde_json::Map::new();
+            model.insert(
+                "preferences".into(),
+                json!({ "shell": shell.map_or(Value::Null, |shell| json!(shell)) }),
+            );
+            crate::stores::Preferences::from_model(&model)
+        };
+        assert_eq!(terminal_shell(&saved(Some("/bin/fish"))), "/bin/fish");
+        assert_eq!(terminal_shell(&saved(None)), shell_of(None));
+        assert_eq!(terminal_shell(&saved(Some(""))), shell_of(None));
     }
 }

@@ -567,3 +567,80 @@ BUILDS=tauri node specs/010-main-kube-tools/measure-kube-tools.mjs secrets "${TM
 ```
 
 Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.
+
+## Shell env (spec 011)
+
+Số đo cho SC-001, SC-002, SC-006 và SC-007 của `specs/011-main-shell-env`.
+Đo ngày 2026-11-28 trên cùng máy với phần Kết quả, bằng
+`specs/011-main-shell-env/measure-shell-env.mjs` và test cargo
+`lookup_handler_time`.
+
+### Kết quả
+
+Mỗi lần chạy, mỗi bản gửi `look-up-terminal-shell` từ cửa sổ chính: một lần
+chuỗi rỗng không tính giờ (chờ shell sync), bảy chuỗi của research R7 mỗi
+chuỗi một lần, rồi 20 lần mỗi ca default, `zsh` và `/bin/zsh`. Năm lần chạy,
+tức 100 mẫu mỗi ca và mỗi bản. Thời gian tính từ trước đến sau lời gọi
+request trong trang, bằng `performance.now()`.
+
+| Ca                          | Bản Electron, trung vị (trung bình) | Bản Tauri, trung vị (trung bình) | Việc của core | Cổng (SC-002)                 |
+| --------------------------- | ----------------------------------- | -------------------------------- | ------------- | ----------------------------- |
+| Shell mặc định (`""`)       | 0,1 ms (0,072 ms)                   | dưới 1 ms (0,200 ms)             | 25 µs         | core ≤ trung vị Electron: đạt |
+| Theo tên (`zsh`)            | 0,2 ms (0,219 ms)                   | dưới 1 ms (0,190 ms)             | 28 µs         | core ≤ trung vị Electron: đạt |
+| Theo đường dẫn (`/bin/zsh`) | 0,1 ms (0,106 ms)                   | dưới 1 ms (0,160 ms)             | 12 µs         | core ≤ trung vị Electron: đạt |
+
+- **Độ phân giải:** WebKit cho `performance.now()` độ phân giải 1 ms, Chromium
+  100 µs. Phần lớn mẫu của bản Tauri là 0 ms, nên trung vị chỉ nói "dưới
+  1 ms"; trung bình của 100 mẫu lượng tử hoá vẫn ước lượng được thời gian
+  thật. Vòng request khoảng 1 KB của spec 002 (bảng Answer times của
+  `specs/002-messaging-for-tauri/contracts/channel-list.md`) là 0,2 ms ở bản
+  Electron và khoảng 1 ms ở bản Tauri với core debug; thời gian của bản Tauri
+  ở đây gồm vòng đó.
+- **Việc của core:** `cargo test --release --lib lookup_handler_time -- --ignored --nocapture`,
+  1000 lần mỗi ca, trên `PATH` 28 mục của tiến trình test: chọn shell, đọc
+  account rồi tìm file trong một `spawn_blocking`.
+- **Đo trong lúc máy bận:** một lần chạy thử trong lúc `pnpm test:unit` chạy
+  song song cho bản Tauri khoảng 2 ms mỗi lookup; số đó không dùng.
+- **Câu trả lời (SC-001):** digest của bảy chuỗi bằng nhau ở cả năm lần chạy.
+- **Môi trường login shell (SC-006):** zsh, bash, shell không tồn tại, shell
+  thoát mã 1, shell không in dấu và shell treo: môi trường bản Tauri dump ra
+  bằng môi trường `Shell.getEnvironment()` của bản Electron, bỏ các mục chỉ
+  tên app, và cùng lý do lỗi; không còn tiến trình nào của shell treo sau giới
+  hạn. Máy không cài fish. Lần đo đầu thấy `LANG` có trong môi trường bash của
+  bản Tauri mà bản Electron không có; core bây giờ chạy shell trên môi trường
+  của chính nó với `PATH` đã sync, như bản Electron (research R5).
+- **Bí mật (SC-007):** log và thư mục dữ liệu của bản Tauri không chứa token
+  giả hay `FREELENS_SC006` mà startup file export.
+
+### Điều kiện
+
+- **Bản build:** bản Electron là `freelens/dist/mac-arm64/Freelens.app`, phiên
+  bản 2.1.0-0, đóng gói lại ngày 2026-11-28 từ output build ngày 2026-11-26;
+  spec 011 không đổi file nào của nó. Bản Tauri là dmg của nhánh này, build
+  bằng `pnpm --filter @freelensapp/freelens-tauri tauri:build`.
+- **Trạng thái app:** mỗi lần chạy dùng một thư mục dữ liệu mới, user store có
+  `syncKubeconfigEntries: []`, và cả hai bản chạy với `KUBECONFIG=""`. Mode
+  `environment` thêm `HOME` và `ZDOTDIR` riêng có startup file của fixture.
+- **Điều khiển:** bản Tauri tự chạy kịch bản với `--scenario=shell-lookup` và
+  ghi mốc qua `/api/mark` sau request cuối; bản Electron chạy với
+  `--remote-debugging-port`, và Playwright gọi `ipcRenderer.invoke` trong
+  trang. Môi trường của bản Tauri đến từ `--shell-env-dump`, của bản Electron
+  từ `app.evaluate` qua `_electron.launch`.
+
+### Đo lại
+
+Chạy từ thư mục gốc của repo, khi máy không chạy việc nặng khác:
+
+```bash
+node specs/011-main-shell-env/measure-shell-env.mjs lookup 5
+```
+
+```bash
+node specs/011-main-shell-env/measure-shell-env.mjs environment
+```
+
+```bash
+cd freelens-tauri/src-tauri && cargo test --release --lib lookup_handler_time -- --ignored --nocapture
+```
+
+Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.

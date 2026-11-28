@@ -5,7 +5,7 @@ FR-033 to FR-035; research R4. Run once at startup by the core.
 ## The shell
 
 The `shell` setting of the user store, else the user's login shell from the
-system's user database, else `$SHELL`, else `zsh`.
+system's user database, else `$SHELL`, else `$PTYSHELL`, else `zsh`.
 
 | Base name of the shell             | Arguments                  | stdin       |
 | ---------------------------------- | -------------------------- | ----------- |

@@ -140,13 +140,15 @@ LoginEnvironment` in `foundation/shell_env.rs`, and a function
 `terminal_shell(&Preferences) -> String` for the shell to give when the
 caller has none. The method:
 
-1. awaits `self.vars()` (the wait of FR-011) and takes it as the base;
+1. awaits `self.vars()` (the wait of FR-011), and takes as the base the
+   core's own environment with the synced `PATH`, which the shell sync keeps
+   beside its merged environment;
 2. runs the existing private `compute(shell, &base, LIMIT, …)`, the function
    the shell sync runs: the same invocation, input, marks, parsing, failure
    texts, `setsid`, and reset of the three overrides to the base's values;
 3. returns `{ shell, vars, error: None }` with the parsed environment as it
-   is, without `merge`; or, on failure, `{ shell, vars: base, error:
-   Some(text) }`.
+   is, without `merge`; or, on failure, `{ shell, vars: merged, error:
+   Some(text) }`, the merged environment of `self.vars()`.
 
 It logs nothing. Each call runs the shell again; reuse per shell is spec
 005's.
@@ -155,10 +157,17 @@ It logs nothing. Each call runs the shell again; reuse per shell is spec
   process.env` and `error: result.error` (**Verified**). `result.response` is
   the shell's environment as `computeUnixShellEnvironment` parses it, with the
   overrides reset to `process.env`'s values; the merge, the `LANG` fix and
-  the `PATH` union are done by `setup-shell` only (**Verified**). After the
-  shell sync, `process.env` is the merged environment, which the core keeps
-  as `ShellEnv::vars()`; the shell is spawned with `process.env` plus the
-  overrides, which is what `compute` does with the base it is given.
+  the `PATH` union are done by `setup-shell` only (**Verified**). The shell
+  is spawned with `processEnvInjectable` plus the overrides, and that
+  injectable is the first `process.env` object, taken when the shell sync
+  first runs. `setup-shell` changes its `PATH` in place to the union, then
+  replaces `process.env` with a new merged object, which the injectable
+  does not see (**Verified**, `features/shell-sync/main/env.injectable.ts`,
+  `setup-shell.injectable.ts`). So a read starts the shell with the
+  application's own environment and the synced `PATH`, without the shell
+  sync's other variables or its `LANG`, and a failed read falls back to the
+  merged `process.env`. The comparison of R8 found the difference first, as
+  a `LANG` the Tauri build had and the Electron build had not.
 - The Electron build gives the lookup's shell and the terminal's shell by the
   same rule (R2), so `terminal_shell` is `shell_of(preferences.shell)`.
 
@@ -232,12 +241,14 @@ first three, timed (SC-002).
   | Mark                        | Meaning                                                    |
   | --------------------------- | ---------------------------------------------------------- |
   | `sl-r-<k>-<digest>-<clock>` | the answer to text `k` (1 to 7, in the order of the table) |
-  | `sl-<c>-<nn>-s-<clock>`     | request `nn` (00 to 19) of case `c` sent                   |
-  | `sl-<c>-<nn>-a-<clock>`     | its answer received                                        |
+  | `sl-<c>-<nn>-u<us>-<clock>` | request `nn` (00 to 19) of case `c` took `<us>` µs         |
   | `sl-done-<clock>`           | the scenario has ended                                     |
 
   `c` is `d`, `n` or `p` for the default shell, by name and by path, and
-  `<clock>` the 13-digit wall clock. `<digest>` is FNV-1a 32-bit, as 8
+  `<clock>` the 13-digit wall clock. A request is timed in microseconds from
+  `performance.now()` before and after it, not from two wall clock marks,
+  because a lookup can take less than the millisecond a wall clock mark
+  carries; the Electron build's requests are timed the same way. `<digest>` is FNV-1a 32-bit, as 8
   lowercase hex digits, over the UTF-8 bytes of
   `JSON.stringify([answer.shell, answer.path ?? null, Object.keys(answer).sort()])`,
   so that a `path` member that is absent, `null` or empty gives different
@@ -256,6 +267,19 @@ Electron build opens its window only after the shell sync
 (**Verified**, `start-application.injectable.ts`). The digest keeps every
 answer within the 40 characters of a mark without a route of its own, and a
 non-cryptographic hash needs no secure context in the page.
+
+**Measured**: in five runs with nothing else running, the medians of the
+Electron build are 0.1, 0.2 and 0.1 ms for the default shell, `zsh` and
+`/bin/zsh` (means 0.072, 0.219 and 0.106 ms), and those of the Tauri build
+under 1 ms (means 0.200, 0.190 and 0.160 ms): WebKit's `performance.now()`
+counts whole milliseconds, so most Tauri samples read 0 and only the mean
+estimates the time. The core's own work per lookup, `lookup_handler_time` in a
+release build, is 25, 28 and 12 µs; the rest of the Tauri time is the round
+trip of spec 002's messaging, which its Answer times put at about 1 ms for
+1 KB with a debug core. A first run while `pnpm test:unit` ran beside it read
+about 2 ms per Tauri lookup and is not used. SC-002 was therefore held to the
+core's own work against the Electron build's end-to-end median, with both
+end-to-end figures recorded (spec.md, Clarifications).
 
 **Alternatives considered**: An answer's JSON in base64url (uppercase and `_`
 are not mark characters, and most answers pass 40 characters); a route of the
