@@ -9,13 +9,15 @@
 // through the core, which holds the credentials; it announces itself to the
 // core (specs/004-cluster-frames, research R7). Its Create panel applies a
 // manifest as the Create Resource dock does (specs/010-main-kube-tools,
-// research R11).
+// research R11). Its Port Forwards panel starts, stops and lists the
+// cluster's port forwards (specs/012-main-port-forward, research R8).
 
 import { enlistMessageChannelListenerInjectionToken, requestFromChannelInjectionToken } from "@freelensapp/messaging";
 import { clusterStateSyncChannel, initialClusterStatesChannel } from "./cluster-channels";
 import { createKubeFetch } from "./kube-fetch";
 import { LiveList, markNow } from "./kube-list";
 import { setClusterFrameIdChannel, startMessaging, viewOfPage } from "./messaging";
+import { PortForwardsPanel, runPortForwardScenario } from "./port-forwards";
 import { transportOf } from "./terminal/channels";
 import { Dock } from "./terminal/dock";
 
@@ -25,8 +27,8 @@ const query = new URLSearchParams(location.search);
 // Only a check run loads the check and its dependencies.
 const messagingCheck = query.has("messaging-check");
 const framesCheck = query.has("frames-check");
-// With `--scenario=lists`, `--scenario=apply` or `--scenario=terminal`, the
-// page runs that scenario.
+// With `--scenario=lists`, `--scenario=apply`, `--scenario=terminal` or
+// `--scenario=port-forward`, the page runs that scenario.
 const scenario = query.get("scenario");
 const clusterId = viewOfPage();
 
@@ -81,12 +83,19 @@ const createAnswers = document.createElement("ul");
 createAnswers.setAttribute("aria-label", "Created");
 createPanel.append(manifestInput, createButton, createAnswers);
 
+// The Port Forwards panel: its own element too, so that what the user typed
+// stays across a state change.
+const portForwards = new PortForwardsPanel(
+  messaging.then((di) => di.inject(requestFromChannelInjectionToken)),
+  clusterId,
+);
+
 // The cluster's nodes, each with a button that opens a node terminal in the
 // frame's dock (specs/005-terminal-pty, User Story 4).
 const nodesArea = document.createElement("section");
 nodesArea.setAttribute("aria-label", "Nodes");
 nodesArea.hidden = true;
-document.body.append(status, sidebar, listArea, createPanel, nodesArea);
+document.body.append(status, sidebar, listArea, createPanel, portForwards.element, nodesArea);
 
 interface Kind {
   title: string;
@@ -193,6 +202,7 @@ function applyState(next: ClusterState): void {
   const before = state;
   state = next;
   createPanel.hidden = !next.ready;
+  portForwards.element.hidden = !next.ready;
   nodesArea.hidden = !next.ready;
   if (!next.ready) {
     status.textContent = next.disconnected ? "Disconnected." : "Connecting…";
@@ -221,6 +231,12 @@ function applyState(next: ClusterState): void {
   sidebar.hidden = false;
   if (!before?.ready) {
     void showNodes().catch((error: unknown) => console.error("[CLUSTER-FRAME]: cannot list the nodes:", error));
+    // The saved forwards are started once per page, the first time the
+    // cluster is ready, as the Electron build's store starts them.
+    void portForwards
+      .restore()
+      .then(() => portForwards.render())
+      .catch((error: unknown) => console.error("[CLUSTER-FRAME]: cannot restore the port forwards:", error));
   }
   if (!sidebarMarked) {
     sidebarMarked = true;
@@ -372,6 +388,12 @@ if (scenario === "apply") {
         }
       }
     })();
+}
+
+if (scenario === "port-forward") {
+  // specs/012-main-port-forward, research R10: the saved forwards restored,
+  // stopped and started again, each step marked.
+  onSidebar = () => void runPortForwardScenario(portForwards, markNow);
 }
 
 // The frame's dock of the cluster's terminals (specs/005-terminal-pty).

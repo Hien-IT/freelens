@@ -33,12 +33,13 @@ pub struct LaunchOptions {
     /// file, one JSON line each, resolved against the working directory; for
     /// measurements and tests (`specs/008-main-catalog`, research R12).
     pub catalog_dump: Option<PathBuf>,
-    /// `--scenario=lists`, `--scenario=apply`, `--scenario=shell-lookup` or
-    /// `--scenario=terminal`: the pages run the scenario themselves and mark
-    /// each step with the wall clock, for measurements
-    /// (`specs/009-main-cluster-connection`, research R15;
+    /// `--scenario=lists`, `--scenario=apply`, `--scenario=shell-lookup`,
+    /// `--scenario=terminal` or `--scenario=port-forward`: the pages run the
+    /// scenario themselves and mark each step with the wall clock, for
+    /// measurements (`specs/009-main-cluster-connection`, research R15;
     /// `specs/010-main-kube-tools`, research R13; `specs/011-main-shell-env`,
-    /// research R7; `specs/005-terminal-pty`, research R16).
+    /// research R7; `specs/005-terminal-pty`, research R16;
+    /// `specs/012-main-port-forward`, research R10).
     pub scenario: Option<Scenario>,
     /// `--messages-dump=<path>`: appends every message the core sends to this
     /// file, one JSON line each, resolved against the working directory; for
@@ -67,6 +68,9 @@ pub enum Scenario {
     /// Expose the docks to the measurement script of
     /// `specs/005-terminal-pty`, research R16.
     Terminal,
+    /// Restore, stop and restart the saved port forwards of the cluster's
+    /// frame (`specs/012-main-port-forward`, research R10).
+    PortForward,
 }
 
 impl Scenario {
@@ -77,6 +81,7 @@ impl Scenario {
             Self::Apply => "scenario=apply",
             Self::ShellLookup => "scenario=shell-lookup",
             Self::Terminal => "scenario=terminal",
+            Self::PortForward => "scenario=port-forward",
         }
     }
 }
@@ -126,6 +131,7 @@ where
             Some(("--scenario", "apply")) => scenario = Some(Scenario::Apply),
             Some(("--scenario", "shell-lookup")) => scenario = Some(Scenario::ShellLookup),
             Some(("--scenario", "terminal")) => scenario = Some(Scenario::Terminal),
+            Some(("--scenario", "port-forward")) => scenario = Some(Scenario::PortForward),
             Some(("--messages-dump", "")) => return Err(OptionsError::MissingValue(arg)),
             Some(("--messages-dump", path)) => messages_dump = Some(cwd.join(path)),
             Some(("--shell-env-dump", "")) => return Err(OptionsError::MissingValue(arg)),
@@ -319,6 +325,13 @@ mod tests {
         let scenario = parse_args(&["--scenario=terminal"]).unwrap().scenario;
         assert_eq!(scenario, Some(Scenario::Terminal));
         assert_eq!(Scenario::Terminal.flag(), "scenario=terminal");
+    }
+
+    #[test]
+    fn scenario_names_port_forward() {
+        let scenario = parse_args(&["--scenario=port-forward"]).unwrap().scenario;
+        assert_eq!(scenario, Some(Scenario::PortForward));
+        assert_eq!(Scenario::PortForward.flag(), "scenario=port-forward");
     }
 
     #[test]

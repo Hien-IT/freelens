@@ -168,7 +168,9 @@ not through channels.
 ## main-port-forward
 
 Port forwards start and stop through the local proxy's routes; one channel
-waits for a port to be free after a stop.
+waits for a port to be free after a stop. The row is answered by the core in
+012 (`src/port_forward/mod.rs`), for every view; the routes are the three
+`/api/pods/port-forward/` rows of `specs/004-cluster-frames/contracts/routes.md`.
 
 | Channel                | Kind | Dir | Electron                                                    | Values                                                         |
 | ---------------------- | ---- | --- | ----------------------------------------------------------- | -------------------------------------------------------------- |

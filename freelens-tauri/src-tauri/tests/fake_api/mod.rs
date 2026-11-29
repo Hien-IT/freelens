@@ -1367,7 +1367,36 @@ pub fn fake_kubectl_script(dir: &Path, name: &str, kubectl: &FakeKubectl) -> Str
     };
     format!(
         r#"#!/bin/sh
-n=$(( $(cat '{base}.count' 2>/dev/null || echo 0) + 1 ))
+{record}
+if [ "$1" = version ]; then
+  {version}
+  exit 0
+fi
+cat <<'FAKE_STDOUT_END'
+{stdout}
+FAKE_STDOUT_END
+if [ {extra} -gt 0 ]; then head -c {extra} /dev/zero | tr '\000' x; fi
+if [ -n '{stderr_set}' ]; then cat >&2 <<'FAKE_STDERR_END'
+{stderr}
+FAKE_STDERR_END
+fi
+exit {code}
+"#,
+        record = record_call(&base.to_string()),
+        stdout = kubectl.stdout,
+        extra = kubectl.extra_stdout,
+        stderr_set = if kubectl.stderr.is_empty() { "" } else { "1" },
+        stderr = kubectl.stderr,
+        code = kubectl.code,
+    )
+}
+
+/// The lines of a fake kubectl's script that record its run as
+/// `base.call.<n>`, which `kubectl_calls` reads, and copy its `-f` argument
+/// to `base.input.<n>`.
+fn record_call(base: &str) -> String {
+    format!(
+        r#"n=$(( $(cat '{base}.count' 2>/dev/null || echo 0) + 1 ))
 echo "$n" > '{base}.count'
 rec='{base}.call.'"$n"
 : > "$rec"
@@ -1389,26 +1418,7 @@ for a in "$@"; do
     fi
   fi
   prev=$a
-done
-if [ "$1" = version ]; then
-  {version}
-  exit 0
-fi
-cat <<'FAKE_STDOUT_END'
-{stdout}
-FAKE_STDOUT_END
-if [ {extra} -gt 0 ]; then head -c {extra} /dev/zero | tr '\000' x; fi
-if [ -n '{stderr_set}' ]; then cat >&2 <<'FAKE_STDERR_END'
-{stderr}
-FAKE_STDERR_END
-fi
-exit {code}
-"#,
-        stdout = kubectl.stdout,
-        extra = kubectl.extra_stdout,
-        stderr_set = if kubectl.stderr.is_empty() { "" } else { "1" },
-        stderr = kubectl.stderr,
-        code = kubectl.code,
+done"#
     )
 }
 
@@ -1418,6 +1428,90 @@ pub fn write_fake_kubectl(dir: &Path, name: &str, kubectl: &FakeKubectl) -> Path
     fs::write(&path, fake_kubectl_script(dir, name, kubectl)).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     path
+}
+
+/// Writes an executable fake kubectl `dir/name` for port forwards
+/// (`specs/012-main-port-forward`, research R9) and returns its path. It
+/// records its run as `fake_kubectl_script` does, then acts by the mode of
+/// `set_port_forward_mode`:
+///
+/// - `listen` (the default): prints kubectl's two `Forwarding from` lines for
+///   the local port of its last argument `<local>:<port>`, or, when that is
+///   empty or `0`, for the port of `set_port_forward_port`, and listens on it
+///   with `nc` until it is ended;
+/// - `late`: waits half a second, then does as `listen`;
+/// - `silent`: prints nothing and sleeps;
+/// - `exit`: prints the first line and exits;
+/// - `fail`: writes an error to standard error and exits with 1.
+///
+/// Each run writes its process id to `dir/name.pid.<n>`.
+pub fn write_fake_port_forward_kubectl(dir: &Path, name: &str) -> PathBuf {
+    let base = dir.join(name);
+    let base = base.display().to_string();
+    let script = format!(
+        r#"#!/bin/sh
+{record}
+echo $$ > '{base}.pid.'"$n"
+mode=$(cat '{base}.mode' 2>/dev/null || echo listen)
+last=
+for a in "$@"; do last=$a; done
+local=${{last%%:*}}
+port=${{last#*:}}
+if [ -z "$local" ] || [ "$local" = 0 ]; then local=$(cat '{base}.port' 2>/dev/null); fi
+case "$mode" in
+  late) sleep 0.5 ;;
+  silent) exec sleep 60 ;;
+  exit) echo "Forwarding from 127.0.0.1:$local -> $port"; exit 0 ;;
+  fail) echo 'error: pods "x" not found' >&2; exit 1 ;;
+esac
+echo "Forwarding from 127.0.0.1:$local -> $port"
+echo "Forwarding from [::1]:$local -> $port"
+exec /usr/bin/nc -dlk 127.0.0.1 "$local"
+"#,
+        record = record_call(&base),
+    );
+    let path = dir.join(name);
+    fs::write(&path, script).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// The process ids of the runs of the port-forward fake `dir/name`, in order.
+pub fn port_forward_pids(dir: &Path, name: &str) -> Vec<i32> {
+    let count: usize = fs::read_to_string(dir.join(format!("{name}.count")))
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0);
+    (1..=count)
+        .filter_map(|n| {
+            fs::read_to_string(dir.join(format!("{name}.pid.{n}")))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .collect()
+}
+
+/// The mode of the port-forward fake `dir/name`: `listen`, `late`, `silent`,
+/// `exit` or `fail`.
+pub fn set_port_forward_mode(dir: &Path, name: &str, mode: &str) {
+    fs::write(dir.join(format!("{name}.mode")), mode).unwrap();
+}
+
+/// The local port the port-forward fake `dir/name` picks when it is asked for
+/// any.
+pub fn set_port_forward_port(dir: &Path, name: &str, port: u16) {
+    fs::write(dir.join(format!("{name}.port")), port.to_string()).unwrap();
+}
+
+/// A local port that was free a moment ago.
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
 
 /// The runs of the fake kubectl `dir/name`, in order; `version` runs

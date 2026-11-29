@@ -12,6 +12,7 @@ pub mod instance;
 pub mod kube_tools;
 pub mod messaging;
 pub mod options;
+pub mod port_forward;
 pub mod routes;
 pub mod scheme;
 pub mod stores;
@@ -42,6 +43,7 @@ pub struct Core {
     pub clusters: cluster::Clusters,
     pub kube_tools: kube_tools::KubeTools,
     pub terminals: terminal::Terminals,
+    pub port_forwards: port_forward::PortForwards,
 }
 
 /// The check runs whose channels the core registers.
@@ -144,6 +146,9 @@ fn build(
         &version,
     );
     terminals.register(&mut channels)?;
+    // The port forwards of specs/012-main-port-forward.
+    let port_forwards = port_forward::PortForwards::new(&clusters, &kube_tools, Arc::clone(log));
+    port_forwards.register(&mut channels)?;
     if checks.messaging {
         messaging::check::register(&mut channels, announcements, Arc::clone(log))?;
     }
@@ -158,6 +163,7 @@ fn build(
         clusters,
         kube_tools,
         terminals,
+        port_forwards,
     })
 }
 
@@ -217,6 +223,7 @@ pub fn run() {
         clusters,
         kube_tools,
         terminals,
+        port_forwards,
         ..
     } = match register_core(
         checks,
@@ -327,6 +334,8 @@ pub fn run() {
     let added = added.and_then(|()| cluster::api_kube::register(&mut routes, &clusters));
     // The /api/stack routes of the cluster frames (specs/010-main-kube-tools).
     let added = added.and_then(|()| kube_tools::register_routes(&mut routes, &kube_tools));
+    // The port-forward routes of the cluster frames (specs/012-main-port-forward).
+    let added = added.and_then(|()| port_forwards.register_routes(&mut routes));
     if let Err(error) = added {
         eprintln!("{error}");
         std::process::exit(1);
@@ -438,6 +447,9 @@ pub fn run() {
                 // terminals' pods are deleted while their clusters are still
                 // connected (specs/005-terminal-pty, FR-010, FR-013).
                 terminals.stop_all();
+                // No kubectl of a port forward outlives the application
+                // (specs/012-main-port-forward, FR-011).
+                port_forwards.stop_all();
                 // Every cluster disconnected and every credential plugin
                 // killed (FR-024).
                 quitting.disconnect_all();

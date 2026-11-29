@@ -15,7 +15,7 @@ pub mod env;
 pub mod kubectl;
 pub mod proxy_kubeconfig;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use http::header::{CACHE_CONTROL, CONTENT_TYPE, HeaderValue};
@@ -143,6 +143,12 @@ impl KubeTools {
 
     pub fn proxies(&self) -> &ProxyKubeconfigs {
         &self.inner.proxies
+    }
+
+    /// The bundled kubectl, which every port forward runs
+    /// (`specs/012-main-port-forward`, research R3).
+    pub fn bundled_kubectl(&self) -> &Path {
+        self.inner.preparer.bundled_path()
     }
 
     /// The settings `kubectl.ts` reads, now.
@@ -441,7 +447,9 @@ fn payload_of(body: &[u8]) -> Option<Value> {
     serde_json::from_slice(body).ok()
 }
 
-fn respond(status: u16, content_type: &'static str, body: Vec<u8>) -> Response<Vec<u8>> {
+/// An answer of a route with `Cache-Control: no-store`; the port forwards'
+/// routes answer with it too.
+pub(crate) fn respond(status: u16, content_type: &'static str, body: Vec<u8>) -> Response<Vec<u8>> {
     let mut response = Response::builder()
         .status(StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR))
         .body(body)

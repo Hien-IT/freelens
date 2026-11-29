@@ -1,0 +1,60 @@
+# Copyright (c) Freelens Authors. All rights reserved.
+# Licensed under MIT License. See LICENSE in root directory for more information.
+#
+# The workload of the port forwards on the kind cluster
+# (specs/012-main-port-forward, research R10): CoreDNS's `health` plugin
+# answers `GET /health` with `OK` on 8080, from the CoreDNS image the kind
+# node already holds, so nothing is pulled. Whoever applies it replaces
+# ${COREDNS_IMAGE} with the image of the `coredns` deployment of kube-system.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: pf-measure
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pf-echo
+  namespace: pf-measure
+data:
+  Corefile: |
+    .:1053 {
+        health :8080
+    }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: pf-echo
+  namespace: pf-measure
+  labels:
+    app: pf-echo
+spec:
+  containers:
+    - name: coredns
+      image: ${COREDNS_IMAGE}
+      imagePullPolicy: IfNotPresent
+      args: [-conf, /etc/coredns/Corefile]
+      ports:
+        - name: http
+          containerPort: 8080
+      volumeMounts:
+        - name: config
+          mountPath: /etc/coredns
+  volumes:
+    - name: config
+      configMap:
+        name: pf-echo
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pf-echo
+  namespace: pf-measure
+spec:
+  selector:
+    app: pf-echo
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080

@@ -45,6 +45,10 @@ const catalogMarks = query.has("catalog-marks");
 // With `--scenario=lists`, the frame runs the scenario of specs/baseline.md
 // itself (specs/009-main-cluster-connection, research R15).
 const scenario = query.get("scenario");
+// The scenarios a cluster frame runs: the page opens the kind cluster and
+// passes the scenario on to its frame.
+const frameScenario =
+  scenario === "lists" || scenario === "apply" || scenario === "terminal" || scenario === "port-forward";
 
 // The channels of main-catalog the page uses, declared by id
 // (specs/008-main-catalog/contracts/catalog-channels.md).
@@ -191,7 +195,7 @@ function closeCluster(id: string): void {
 // The frame runs the check the main window runs; cluster ids are hexadecimal.
 function frameSearch(frameQuery: FrameQuery | undefined): string {
   const flags: string[] = [];
-  if (scenario === "lists" || scenario === "apply" || scenario === "terminal") {
+  if (frameScenario) {
     flags.push(`scenario=${scenario}`);
   }
   if (messagingCheck) {
@@ -390,7 +394,7 @@ function disconnectOne(): string | undefined {
   }
   return last?.id;
 }
-let scenarioPending = scenario === "lists" || scenario === "apply" || scenario === "terminal";
+let scenarioPending = frameScenario;
 
 /** Follows the catalog the core sends, and opens `--open-cluster` once it is there. */
 function followCatalog(): void {
