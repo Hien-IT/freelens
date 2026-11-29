@@ -54,6 +54,8 @@ const broadcastToViewsChannel = getRequestChannel<{ channel: string; message?: u
 
 // The sandbox of research R12, which the catalog page gives every frame.
 const sandbox = "allow-scripts allow-same-origin allow-forms";
+/** The frame's only permission, for its terminals (specs/005-terminal-pty, research R14). */
+const clipboard = "clipboard-read; clipboard-write";
 const stepTimeout = 30_000;
 // Longer than the 60 seconds after which the core closes a queue with no poll.
 const hiddenWait = 65_000;
@@ -473,10 +475,11 @@ export async function runFramesCheckOfCatalog(
         },
         "SecurityError",
       );
-      // What FR-026 asks is that the page grants none (contracts/frames-log.md).
+      // FR-026: the page grants none but the clipboard, which
+      // specs/005-terminal-pty grants its terminals (contracts/frames-log.md).
       await check.crossing(
         `frame permissions ${id}`,
-        () => frame.getAttribute("sandbox") !== sandbox || frame.hasAttribute("allow"),
+        () => frame.getAttribute("sandbox") !== sandbox || frame.getAttribute("allow") !== clipboard,
       );
     }
     await searchStorage(check);

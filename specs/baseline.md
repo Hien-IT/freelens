@@ -644,3 +644,103 @@ cd freelens-tauri/src-tauri && cargo test --release --lib lookup_handler_time --
 ```
 
 Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.
+
+## Terminal (spec 005)
+
+Số đo cho SC-001, SC-003, SC-004, SC-006, SC-007 và SC-008 của
+`specs/005-terminal-pty`. Đo ngày 2026-11-29 trên cùng máy với phần Kết quả,
+bằng `specs/005-terminal-pty/measure-terminal.mjs`, trên cluster kind của phần
+Điều kiện ở trên.
+
+### Kết quả
+
+**Tốc độ (SC-006),** mode `speed`, ba lần chạy mỗi bản: một terminal
+standalone, 200 ký tự gõ vào, mỗi ký tự tính từ lúc gửi đến output đầu tiên
+sau nó; rồi `head -c 10000000 /dev/urandom | base64` tính đến dấu kết thúc.
+Thời gian đo trong trang bằng `performance.now()`, trên đường dữ liệu của
+terminal, không gồm phần xterm vẽ.
+
+| Bản      | Số ký tự | p50 echo | p95 echo | Lớn nhất | 10 MB, trung vị | Cổng (SC-006)                    |
+| -------- | -------- | -------- | -------- | -------- | --------------- | -------------------------------- |
+| Electron | 600      | 0,6 ms   | 1,6 ms   | 16,3 ms  | 0,51 s          |                                  |
+| Tauri    | 600      | 2,0 ms   | 3,0 ms   | 23,0 ms  | 0,10 s          | p95 ≤ 50 ms; 0,20× Electron: đạt |
+
+- Echo của bản Tauri chậm hơn khoảng 1,4 ms ở trung vị: output đi qua vòng
+  poll của spec 002, còn bản Electron có WebSocket riêng. Độ phân giải
+  `performance.now()` của WebKit là 1 ms.
+- 10 MB nhanh hơn ở bản Tauri vì core nối output đang chờ vào một message
+  (`send_appending_to`), nên trang nhận vài message lớn thay cho hàng nghìn
+  frame JSON. Test `a_view_that_does_not_poll_holds_its_output_and_then_gets_all_of_it_in_order`
+  của core kiểm tra output đủ và đúng thứ tự.
+
+**Môi trường (SC-001),** mode `environment`: một terminal standalone và một
+terminal của cluster kind ở mỗi bản ghi `env -0`, `kubectl get ns`,
+`helm list -A` và `pwd`. Bỏ các biến contracts/environment.md cho phép khác
+(`PTYPID`, `TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `KUBECONFIG`,
+`KUBECACHEDIR`, `FREELENS_PROXY_TOKEN`, thư mục binary của từng bản trong
+`PATH`) và biến riêng của script: hai môi trường bằng nhau, cùng output
+kubectl, helm và pwd, ở cả hai loại terminal. Lần đo đầu thấy `PWD` khác:
+node-pty đặt `PWD` bằng thư mục làm việc nó nhận (`/var/…`), core khi đó để
+shell tự tính (`/private/var/…`); core bây giờ đặt `PWD` như node-pty.
+
+**Vòng đời (SC-003, SC-004, SC-007, SC-008),** mode `life`: năm terminal, ba
+standalone và một ở mỗi cluster của hai context trỏ cùng cluster kind; đóng
+một, đổi cỡ một, reload frame của mỗi cluster, ngắt một cluster, rồi thoát app.
+
+| Bước                       | Electron                   | Tauri                    | Giới hạn                |
+| -------------------------- | -------------------------- | ------------------------ | ----------------------- |
+| Đóng một tab               | shell dừng sau 0,05 s      | đã dừng khi kiểm tra     | 2 s, bốn shell còn chạy |
+| `stty size` sau khi đổi cỡ | 12 ms                      | 9 ms                     | 1 s                     |
+| Reload frame, output cuối  | 47 ms và 46 ms, cùng shell | 2 ms và 2 ms, cùng shell | 2 s                     |
+| Ngắt một cluster           | shell dừng sau 0,05 s      | đã dừng khi kiểm tra     | 5 s, các shell khác còn |
+| Thoát app                  | hết shell sau 3,00 s       | hết shell sau 0,05 s     | 5 s                     |
+
+- Bản Tauri tự chạy các bước và đánh mốc qua `/api/mark`; script thấy mốc
+  sau khi bước đã xong, nên "đã dừng khi kiểm tra" nghĩa là shell dừng trước
+  lần kiểm tra đầu tiên của script.
+- Bản Electron chỉ được kiểm tra sau 3 s, lúc `stop` của script kill những
+  gì còn lại, nên 3,00 s là cận dưới của phép đo, không phải thời gian thật.
+- Hai phút không đọc của SC-007 không đo ở đây: trang của bản Tauri luôn
+  poll. Test `a_queue_closed_for_60_s_gets_connected_and_the_last_output_of_each_terminal`
+  và test giữ output ở 1 MiB của core kiểm tra phần đó.
+
+**Terminal của node (quickstart.md mục 3),** trong mode `life` của bản
+Tauri: frame của mỗi cluster mở một terminal trên node của cluster kind, chạy
+`hostname`, rồi đóng. Cả hai cho đúng tên node; sau khi app thoát,
+`kubectl -n kube-system get pods` không còn pod `node-shell-*`. Lần chạy đầu
+cho thấy `kubectl attach` không gắn được: access của spec 010 từ chối mọi
+upgrade; core bây giờ chuyển tiếp upgrade như proxy của bản Electron
+(research R11 của spec 005).
+
+### Điều kiện
+
+- **Bản build:** bản Electron là `freelens/dist/mac-arm64/Freelens.app` như ở
+  phần spec 011; spec 005 chưa đổi file nào của nó khi đo. Bản Tauri là dmg
+  của nhánh này, build bằng
+  `pnpm --filter @freelensapp/freelens-tauri tauri:build`.
+- **Trạng thái app:** mỗi lần chạy dùng một thư mục dữ liệu mới; user store
+  đặt shell là `/bin/zsh` và chỉ sync kubeconfig kind của mode `environment`
+  và `life`; cả hai bản chạy với `KUBECONFIG=""`, `HOME` và `ZDOTDIR` là một
+  thư mục của script có `.zshrc` chỉ đặt prompt.
+- **Điều khiển:** bản Tauri chạy kịch bản của `ui/terminal/scenario.ts` với
+  `--scenario=terminal`; bản Electron chạy với `--remote-debugging-port`, và
+  Playwright chạy cùng các bước trong trang qua WebSocket `/api` của nó, với
+  token từ `ipcRenderer.invoke`.
+
+### Đo lại
+
+Chạy từ thư mục gốc của repo, khi máy không chạy việc nặng khác:
+
+```bash
+node specs/005-terminal-pty/measure-terminal.mjs speed 3
+```
+
+```bash
+node specs/005-terminal-pty/measure-terminal.mjs environment "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+```bash
+node specs/005-terminal-pty/measure-terminal.mjs life "${TMPDIR%/}/kind-freelens-profile.yaml"
+```
+
+Script in `workdir=` của mỗi lần chạy; xoá thư mục đó sau khi đọc xong.

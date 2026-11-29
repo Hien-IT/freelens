@@ -16,6 +16,8 @@ import { clusterStateSyncChannel, initialClusterStatesChannel } from "./cluster-
 import { createKubeFetch } from "./kube-fetch";
 import { LiveList, markNow } from "./kube-list";
 import { setClusterFrameIdChannel, startMessaging, viewOfPage } from "./messaging";
+import { transportOf } from "./terminal/channels";
+import { Dock } from "./terminal/dock";
 
 import type { ClusterState } from "./cluster-channels";
 
@@ -23,7 +25,8 @@ const query = new URLSearchParams(location.search);
 // Only a check run loads the check and its dependencies.
 const messagingCheck = query.has("messaging-check");
 const framesCheck = query.has("frames-check");
-// With `--scenario=lists` or `--scenario=apply`, the page runs that scenario.
+// With `--scenario=lists`, `--scenario=apply` or `--scenario=terminal`, the
+// page runs that scenario.
 const scenario = query.get("scenario");
 const clusterId = viewOfPage();
 
@@ -77,7 +80,13 @@ createButton.textContent = "Create";
 const createAnswers = document.createElement("ul");
 createAnswers.setAttribute("aria-label", "Created");
 createPanel.append(manifestInput, createButton, createAnswers);
-document.body.append(status, sidebar, listArea, createPanel);
+
+// The cluster's nodes, each with a button that opens a node terminal in the
+// frame's dock (specs/005-terminal-pty, User Story 4).
+const nodesArea = document.createElement("section");
+nodesArea.setAttribute("aria-label", "Nodes");
+nodesArea.hidden = true;
+document.body.append(status, sidebar, listArea, createPanel, nodesArea);
 
 interface Kind {
   title: string;
@@ -154,11 +163,37 @@ function renderNamespaces(allowed: string[]): void {
   }
 }
 
+/** Lists the cluster's nodes, each with its terminal button. */
+async function showNodes(): Promise<void> {
+  const fetchWithWatches = await kubeFetch;
+  const response = await fetchWithWatches("/api-kube/api/v1/nodes");
+  if (!response.ok) {
+    nodesArea.replaceChildren();
+    return;
+  }
+  const { items } = (await response.json()) as { items: Array<{ metadata: { name: string } }> };
+  const heading = document.createElement("h2");
+  heading.textContent = "Nodes";
+  const list = document.createElement("ul");
+  for (const { metadata } of items) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = "Node shell";
+    button.setAttribute("aria-label", `Open a shell on ${metadata.name}`);
+    button.addEventListener("click", () => void dock.then((opened) => opened.add(metadata.name)));
+    const item = document.createElement("li");
+    item.append(`${metadata.name} `, button);
+    list.append(item);
+  }
+  nodesArea.replaceChildren(heading, list);
+}
+
 /** Shows what the state allows: the sidebar once ready, else the status. */
 function applyState(next: ClusterState): void {
   const before = state;
   state = next;
   createPanel.hidden = !next.ready;
+  nodesArea.hidden = !next.ready;
   if (!next.ready) {
     status.textContent = next.disconnected ? "Disconnected." : "Connecting…";
     status.hidden = false;
@@ -184,6 +219,9 @@ function applyState(next: ClusterState): void {
     });
   sidebar.replaceChildren(namespaceChoice, ...buttons);
   sidebar.hidden = false;
+  if (!before?.ready) {
+    void showNodes().catch((error: unknown) => console.error("[CLUSTER-FRAME]: cannot list the nodes:", error));
+  }
   if (!sidebarMarked) {
     sidebarMarked = true;
     markNow("sidebar-shown");
@@ -334,6 +372,24 @@ if (scenario === "apply") {
         }
       }
     })();
+}
+
+// The frame's dock of the cluster's terminals (specs/005-terminal-pty).
+const dock = messaging.then(async (di) => {
+  const created = new Dock(transportOf(di), { kind: "cluster", clusterId });
+  document.body.append(created.element);
+  await created.start();
+  return created;
+});
+dock.catch((error: unknown) => console.error("[CLUSTER-FRAME]: the terminal dock did not start:", error));
+
+if (scenario === "terminal") {
+  // specs/005-terminal-pty, research R16: a cluster terminal once the
+  // cluster is ready.
+  onSidebar = () =>
+    void Promise.all([messaging, import("./terminal/scenario")]).then(([di, { runTerminalScenario }]) =>
+      runTerminalScenario(transportOf(di), { kind: "cluster", clusterId }),
+    );
 }
 
 if (messagingCheck) {

@@ -127,6 +127,32 @@ async fn the_login_shell_s_environment_is_merged_and_never_logged() {
     );
 }
 
+#[tokio::test]
+async fn the_environment_is_there_for_a_caller_that_comes_after_the_sync() {
+    let dir = temp_dir("shell-late-caller");
+    let shell = script(&dir, "testshell", "eval \"$4\"\n");
+    let (log, logged) = log();
+    let shell_env = ShellEnv::start_with(
+        shell.to_string_lossy().into_owned(),
+        core_env(),
+        "en-US".into(),
+        Duration::from_secs(10),
+        log,
+    );
+    // Nobody waits while the sync runs, as when the first terminal opens
+    // after it (specs/005-terminal-pty).
+    let started = Instant::now();
+    while logged.0.lock().unwrap().len() < 2 {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let vars = tokio::time::timeout(Duration::from_secs(2), shell_env.vars())
+        .await
+        .expect("the synced environment, kept for later callers");
+    assert_eq!(vars["HOME"], "/core-home");
+}
+
 // pc/features/shell-sync/startup-failure-notification.test.ts
 
 #[tokio::test]

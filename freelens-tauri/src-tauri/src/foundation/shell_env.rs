@@ -542,7 +542,9 @@ impl ShellEnv {
                 }
             };
             *running.inner.own.lock().expect("the shell lock") = Some(Arc::new(own));
-            let _ = running.inner.vars.send(Some(Arc::new(merged)));
+            // `send` keeps no value while nobody subscribed, and a terminal
+            // may ask only after the sync: the value is kept for it.
+            running.inner.vars.send_replace(Some(Arc::new(merged)));
         });
         shell_env
     }

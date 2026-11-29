@@ -33,11 +33,12 @@ pub struct LaunchOptions {
     /// file, one JSON line each, resolved against the working directory; for
     /// measurements and tests (`specs/008-main-catalog`, research R12).
     pub catalog_dump: Option<PathBuf>,
-    /// `--scenario=lists`, `--scenario=apply` or `--scenario=shell-lookup`:
-    /// the pages run the scenario themselves and mark each step with the wall
-    /// clock, for measurements (`specs/009-main-cluster-connection`, research
-    /// R15; `specs/010-main-kube-tools`, research R13;
-    /// `specs/011-main-shell-env`, research R7).
+    /// `--scenario=lists`, `--scenario=apply`, `--scenario=shell-lookup` or
+    /// `--scenario=terminal`: the pages run the scenario themselves and mark
+    /// each step with the wall clock, for measurements
+    /// (`specs/009-main-cluster-connection`, research R15;
+    /// `specs/010-main-kube-tools`, research R13; `specs/011-main-shell-env`,
+    /// research R7; `specs/005-terminal-pty`, research R16).
     pub scenario: Option<Scenario>,
     /// `--messages-dump=<path>`: appends every message the core sends to this
     /// file, one JSON line each, resolved against the working directory; for
@@ -63,6 +64,9 @@ pub enum Scenario {
     /// Time `look-up-terminal-shell` from the main window
     /// (`specs/011-main-shell-env`, research R7).
     ShellLookup,
+    /// Expose the docks to the measurement script of
+    /// `specs/005-terminal-pty`, research R16.
+    Terminal,
 }
 
 impl Scenario {
@@ -72,6 +76,7 @@ impl Scenario {
             Self::Lists => "scenario=lists",
             Self::Apply => "scenario=apply",
             Self::ShellLookup => "scenario=shell-lookup",
+            Self::Terminal => "scenario=terminal",
         }
     }
 }
@@ -120,6 +125,7 @@ where
             Some(("--scenario", "lists")) => scenario = Some(Scenario::Lists),
             Some(("--scenario", "apply")) => scenario = Some(Scenario::Apply),
             Some(("--scenario", "shell-lookup")) => scenario = Some(Scenario::ShellLookup),
+            Some(("--scenario", "terminal")) => scenario = Some(Scenario::Terminal),
             Some(("--messages-dump", "")) => return Err(OptionsError::MissingValue(arg)),
             Some(("--messages-dump", path)) => messages_dump = Some(cwd.join(path)),
             Some(("--shell-env-dump", "")) => return Err(OptionsError::MissingValue(arg)),
@@ -306,6 +312,13 @@ mod tests {
         let scenario = parse_args(&["--scenario=shell-lookup"]).unwrap().scenario;
         assert_eq!(scenario, Some(Scenario::ShellLookup));
         assert_eq!(Scenario::ShellLookup.flag(), "scenario=shell-lookup");
+    }
+
+    #[test]
+    fn scenario_names_terminal() {
+        let scenario = parse_args(&["--scenario=terminal"]).unwrap().scenario;
+        assert_eq!(scenario, Some(Scenario::Terminal));
+        assert_eq!(Scenario::Terminal.flag(), "scenario=terminal");
     }
 
     #[test]

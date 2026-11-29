@@ -19,10 +19,11 @@ pub const SCHEME: &str = "freelens-app";
 pub const MAIN_HOST: &str = "renderer.freelens.app";
 
 // The catalog page is never shown in a frame, and the frame page only in the
-// main window's page (FR-025, research R12).
-const MAIN_CSP: &str = "default-src 'self'; frame-src freelens-app:; frame-ancestors 'none'";
-const CLUSTER_CSP: &str =
-    "default-src 'self'; frame-ancestors freelens-app://renderer.freelens.app";
+// main window's page (FR-025, research R12). Both take inline styles, which
+// the terminal's xterm.js writes as <style> elements; scripts stay at 'self'
+// (specs/005-terminal-pty, research R15).
+const MAIN_CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src freelens-app:; frame-ancestors 'none'";
+const CLUSTER_CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors freelens-app://renderer.freelens.app";
 
 /// A file of the built UI.
 pub struct Asset {
@@ -197,6 +198,36 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn both_pages_take_inline_styles_but_only_their_own_scripts() {
+        let assets = |name: &str| {
+            Some(Asset {
+                bytes: name.as_bytes().to_vec(),
+                mime: "text/html".into(),
+            })
+        };
+        for (file, csp, ancestors) in [
+            ("index.html", MAIN_CSP, "frame-ancestors 'none'"),
+            (
+                "cluster.html",
+                CLUSTER_CSP,
+                "frame-ancestors freelens-app://renderer.freelens.app",
+            ),
+        ] {
+            let response = page(&assets, file, csp);
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(policy.starts_with("default-src 'self'; "), "{policy}");
+            assert!(
+                policy.contains("style-src 'self' 'unsafe-inline'"),
+                "{policy}"
+            );
+            assert!(!policy.contains("script-src"), "{policy}");
+            assert!(policy.ends_with(ancestors), "{policy}");
+        }
+    }
 
     #[test]
     fn the_notice_names_the_file_without_quoting_it() {

@@ -512,18 +512,6 @@ async fn each_check_refuses_with_its_answer_and_reaches_no_api_server() {
         assert_eq!(sent.text(), body, "{what}");
         assert_eq!(sent.headers[header::CACHE_CONTROL], "no-store", "{what}");
     }
-    let upgrade = send_tool(
-        &core.tools,
-        Method::GET,
-        &format!("{api_path}/x/exec"),
-        &[("connection", "Upgrade"), ("upgrade", "SPDY/3.1")],
-        "",
-    )
-    .await;
-    assert_eq!(upgrade.status, 400);
-    let status: Value = serde_json::from_slice(&upgrade.body).unwrap();
-    assert_eq!(status["kind"], "Status");
-    assert_eq!(status["reason"], "BadRequest");
     assert!(core.api.requests().is_empty());
     assert!(
         core.log_text()
@@ -553,6 +541,123 @@ async fn a_disconnected_cluster_gets_the_503_and_keeps_its_proxy_kubeconfig() {
     );
     assert!(paths.kubeconfig.exists());
     assert!(core.api.requests().is_empty());
+}
+
+/// The path of kubectl's exec of `sh` in pod `p`.
+const EXEC: &str = "/api/v1/namespaces/default/pods/p/exec";
+
+/// An upgrade request of a tool on a connection that can switch protocols;
+/// the answer and, on `101`, the joined connection.
+async fn upgrade_tool(
+    core: &Core,
+) -> (
+    Response<Incoming>,
+    Option<TokioIo<hyper::upgrade::Upgraded>>,
+) {
+    let port = core.tools.access().bound().expect("a listener");
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(Arc::clone(&provider))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(Pinned {
+            certificate: certificate_der(core.tools.access().certificate_pem()),
+            provider,
+        }))
+        .with_no_client_auth();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(
+            ServerName::IpAddress(std::net::Ipv4Addr::LOCALHOST.into()),
+            tcp,
+        )
+        .await
+        .unwrap();
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(async move {
+        let _ = connection.with_upgrades().await;
+    });
+    let mut response = sender
+        .send_request(tool_request(
+            &core.tools,
+            Method::POST,
+            &format!("/{}{EXEC}?command=sh&stdin=true", core.id()),
+            &[
+                ("connection", "Upgrade"),
+                ("upgrade", "SPDY/3.1"),
+                ("x-stream-protocol-version", "v4.channel.k8s.io"),
+            ],
+            "",
+        ))
+        .await
+        .unwrap();
+    if response.status() != StatusCode::SWITCHING_PROTOCOLS {
+        return (response, None);
+    }
+    let upgraded = hyper::upgrade::on(&mut response).await.unwrap();
+    (response, Some(TokioIo::new(upgraded)))
+}
+
+#[tokio::test]
+async fn an_upgrade_reaches_the_api_server_with_the_context_s_credentials_and_joins_the_connections()
+ {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let core = core(Options::default()).await;
+    core.tools.proxy_kubeconfig(&core.id()).await.unwrap();
+    core.api.set(
+        "POST",
+        EXEC,
+        Answer::Upgrade {
+            protocol: "SPDY/3.1".into(),
+        },
+    );
+    let (response, upgraded) = upgrade_tool(&core).await;
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(response.headers()[header::UPGRADE], "SPDY/3.1");
+    let mut stream = upgraded.unwrap();
+    stream.write_all(b"ping from the tool").await.unwrap();
+    let mut echoed = [0u8; 18];
+    tokio::time::timeout(Duration::from_secs(5), stream.read_exact(&mut echoed))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&echoed, b"ping from the tool");
+    let recorded = &core.api.requests_of(EXEC)[0];
+    assert_eq!(recorded.query.as_deref(), Some("command=sh&stdin=true"));
+    assert_eq!(recorded.header("upgrade"), Some("SPDY/3.1"));
+    assert_eq!(
+        recorded.header("x-stream-protocol-version"),
+        Some("v4.channel.k8s.io")
+    );
+    assert_eq!(
+        recorded.header("authorization"),
+        Some(format!("Bearer {}", fake_api::TOKEN).as_str())
+    );
+    // The cluster's disconnect ends the joined connections.
+    core.clusters.disconnect(&core.id());
+    let mut rest = Vec::new();
+    let ended = tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut rest)).await;
+    assert!(ended.is_ok(), "the connection outlived the disconnect");
+}
+
+#[tokio::test]
+async fn an_upgrade_the_api_server_refuses_gets_its_answer() {
+    let core = core(Options::default()).await;
+    core.tools.proxy_kubeconfig(&core.id()).await.unwrap();
+    core.api.set(
+        "POST",
+        EXEC,
+        Answer::status(403, "Forbidden", "pods \"p\" is forbidden"),
+    );
+    let (response, upgraded) = upgrade_tool(&core).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert!(upgraded.is_none());
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let status: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status["message"], "pods \"p\" is forbidden");
 }
 
 #[tokio::test]

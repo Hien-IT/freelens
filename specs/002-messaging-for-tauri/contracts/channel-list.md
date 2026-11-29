@@ -118,13 +118,25 @@ for every view.
 
 ## terminal-pty (005)
 
-| Channel                    | Kind | Dir | Electron                                                                                                        | Values                              | Note                                                                                                                                                                  |
-| -------------------------- | ---- | --- | --------------------------------------------------------------------------------------------------------------- | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cluster:shell-api`        | req  | v→m | `main/freelens-proxy/proxy-functions/shell-request-authenticator/cluster-shell-token-listener.injectable.ts`    | `[clusterId, tabId]` → `Uint8Array` | `non-JSON`; sent by a cluster frame; the handler is in `freelens-proxy`, which R9 gives to 004, but the token only authenticates terminal sessions, so 005 answers it |
-| `app:standalone-shell-api` | req  | v→m | `main/freelens-proxy/proxy-functions/shell-request-authenticator/standalone-shell-token-listener.injectable.ts` | `tabId` → `Uint8Array`              | `non-JSON`; owned by 005 for the same reason                                                                                                                          |
+Every row is answered by the core in 005 (`src/terminal/mod.rs`). The two
+token channels answer only for the sending view's own terminals: a cluster
+frame for its own cluster, the main window for the standalone scope. Their
+handler is in `freelens-proxy`, which R9 gives to 004, but the token only
+authenticates terminal sessions, so 005 answers it.
 
-The terminal's own data runs over a WebSocket, not over channels, and is not
-listed.
+| Channel                    | Kind | Dir | Electron                                                                                                        | Values                                                         | Note                                                                                                                   |
+| -------------------------- | ---- | --- | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `cluster:shell-api`        | req  | v→m | `main/freelens-proxy/proxy-functions/shell-request-authenticator/cluster-shell-token-listener.injectable.ts`    | `[clusterId, tabId]` → `string`                                | the 128 bytes of the token as standard base64; the renderer's requester decodes them for `TerminalApi`                 |
+| `app:standalone-shell-api` | req  | v→m | `main/freelens-proxy/proxy-functions/shell-request-authenticator/standalone-shell-token-listener.injectable.ts` | `tabId` → `string`                                             | the same                                                                                                               |
+| `terminal:open`            | req  | v→m | none: the Tauri build's own                                                                                     | `{ id, type?, node?, shellToken }` → `null`                    | takes the place of the Electron build's WebSocket upgrade to `/api?…`; refused with `Invalid shell request`            |
+| `terminal:client-message`  | msg  | v→m | none: the Tauri build's own                                                                                     | `{ id, message }`, `message` a `TerminalClientMessage`         | a frame the view sends on the Electron build's socket; dropped for a terminal of another view                          |
+| `terminal:close`           | msg  | v→m | none: the Tauri build's own                                                                                     | `{ id }`                                                       | the view closing the Electron build's socket with code 1000                                                            |
+| `terminal:server-message`  | msg  | m→v | none: the Tauri build's own                                                                                     | `{ id, type, … }`: `stdout` with `text`, `status`, `connected` | a frame the Electron build's main sends on the socket; sent to the terminal's own view only                            |
+| `terminal:clipboard-write` | req  | v→m | none: the Tauri build's own                                                                                     | `string` → `null`                                              | the macOS pasteboard, for a view whose `navigator.clipboard` refuses; answered only for a view with a running terminal |
+| `terminal:clipboard-read`  | req  | v→m | none: the Tauri build's own                                                                                     | `null` → `string`                                              | the same                                                                                                               |
+
+The Electron build's terminals keep their WebSocket; the four `terminal:*`
+data channels are the Tauri build's transport of the same messages.
 
 ## main-helm
 

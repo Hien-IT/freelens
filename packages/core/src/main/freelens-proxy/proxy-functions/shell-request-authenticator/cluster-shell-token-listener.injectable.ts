@@ -13,7 +13,7 @@ const clusterShellTokenListenerInjectable = getRequestChannelListenerInjectable(
   getHandler: (di) => {
     const authenticator = di.inject(shellRequestAuthenticatorInjectable);
 
-    return ([clusterId, tabId]) => authenticator.mint(clusterId, tabId);
+    return async ([clusterId, tabId]) => Buffer.from(await authenticator.mint(clusterId, tabId)).toString("base64");
   },
 });
 

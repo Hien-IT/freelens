@@ -28,6 +28,8 @@ import {
 import { markNow } from "./kube-list";
 import { currentVisibleClusterChannel, startMessaging } from "./messaging";
 import { runShellLookupScenario } from "./shell-lookup";
+import { transportOf } from "./terminal/channels";
+import { Dock } from "./terminal/dock";
 
 import type { RequestChannel } from "@freelensapp/messaging";
 
@@ -155,9 +157,12 @@ function openCluster(cluster: Cluster, frameQuery?: FrameQuery): HTMLIFrameEleme
 
   const frame = document.createElement("iframe");
   frame.title = cluster.name;
-  // No top navigation, window, dialog or permission for the frame; it stays
-  // on its own origin (FR-024, FR-026, research R12). No `allow` attribute.
+  // No top navigation, window or dialog for the frame; it stays on its own
+  // origin (FR-024, FR-026, research R12). Its only permission is the
+  // clipboard, for its terminals, as the Electron build's frame has it
+  // (specs/005-terminal-pty, research R14).
   frame.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+  frame.setAttribute("allow", "clipboard-read; clipboard-write");
   frame.src = `freelens-app://${cluster.id}.renderer.freelens.app/${frameSearch(frameQuery)}`;
   frame.width = "100%";
   frame.height = "480";
@@ -186,7 +191,7 @@ function closeCluster(id: string): void {
 // The frame runs the check the main window runs; cluster ids are hexadecimal.
 function frameSearch(frameQuery: FrameQuery | undefined): string {
   const flags: string[] = [];
-  if (scenario === "lists" || scenario === "apply") {
+  if (scenario === "lists" || scenario === "apply" || scenario === "terminal") {
     flags.push(`scenario=${scenario}`);
   }
   if (messagingCheck) {
@@ -373,7 +378,19 @@ function renderClusters(clusters: Cluster[]): void {
 }
 
 let openOnLoadId: string | null = null;
-let scenarioPending = scenario === "lists" || scenario === "apply";
+/** The clusters of the last catalog, for the terminal scenario. */
+let latestClusters: Cluster[] = [];
+
+/** The terminal scenario's disconnect: the second of two kind clusters. */
+function disconnectOne(): string | undefined {
+  const kinds = latestClusters.filter((cluster) => cluster.contextName?.startsWith("kind-"));
+  const last = kinds[1];
+  if (last) {
+    disconnectCluster(last);
+  }
+  return last?.id;
+}
+let scenarioPending = scenario === "lists" || scenario === "apply" || scenario === "terminal";
 
 /** Follows the catalog the core sends, and opens `--open-cluster` once it is there. */
 function followCatalog(): void {
@@ -392,6 +409,7 @@ function followCatalog(): void {
             phase: entity.status?.phase,
           }));
         renderClusters(clusters);
+        latestClusters = clusters;
         if (catalogMarks) {
           void fetch(`/api/mark?name=catalog-${entities.length}`);
         }
@@ -402,11 +420,16 @@ function followCatalog(): void {
         }
         // The scenario of specs/baseline.md clicks the cluster of the kind
         // context once the catalog has it (research R15).
-        const kind = scenarioPending && clusters.find((cluster) => cluster.contextName?.startsWith("kind-"));
+        const kinds = scenarioPending ? clusters.filter((cluster) => cluster.contextName?.startsWith("kind-")) : [];
+        const kind = kinds[0];
         if (kind) {
           scenarioPending = false;
           markNow("cluster-clicked");
           connectCluster(kind);
+          // The terminal scenario opens every kind cluster (specs/005-terminal-pty, research R16).
+          if (scenario === "terminal") {
+            kinds.slice(1).forEach(connectCluster);
+          }
           // After the 60 s the measurements count, the scenario of the lists
           // disconnects the cluster, for the watches left after a disconnect
           // (SC-011 of spec 009).
@@ -435,6 +458,18 @@ async function showCatalog(): Promise<void> {
 
   renderClusters(catalog.clusters);
   document.body.append(empty, list, frames);
+
+  // The main window's dock of standalone terminals (specs/005-terminal-pty).
+  void messaging.then(async (di) => {
+    const dock = new Dock(transportOf(di), { kind: "standalone" });
+    document.body.append(dock.element);
+    await dock.start();
+  });
+  if (scenario === "terminal") {
+    void Promise.all([messaging, import("./terminal/scenario")]).then(([di, { runTerminalScenario }]) =>
+      runTerminalScenario(transportOf(di), { kind: "standalone" }, { disconnectOne }),
+    );
+  }
 
   await fetch("/api/mark?name=catalog-shown");
 

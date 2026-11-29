@@ -22,17 +22,24 @@ is given for that.
 `https://127.0.0.1:<port>/<cluster id>/<API path>?<query>`. Checked in this
 order; the first that fails answers, and the request goes no further:
 
-| Check                                                          | Answer when it fails                                                                                    |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| the path is normalized (R9 of spec 009)                        | `400` `Bad Request`, `text/plain`                                                                       |
-| `Host` is `127.0.0.1:<port>`; no `Origin` header               | `403` `Forbidden`, `text/plain`                                                                         |
-| `Authorization: Bearer <secret>`, compared as research R3 says | `403` `Forbidden`, `text/plain`                                                                         |
-| the first segment is a cluster id of the catalog               | `404` `Not Found`, `text/plain`                                                                         |
-| not an upgrade (`Connection: upgrade`)                         | `400`, a `Status` (`reason` `BadRequest`) saying upgrades through the application are not available yet |
-| the cluster is connected                                       | `503`, the `Status` "Cluster `<id>` is not connected" of spec 009's api-kube contract                   |
+| Check                                                          | Answer when it fails                                                                  |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| the path is normalized (R9 of spec 009)                        | `400` `Bad Request`, `text/plain`                                                     |
+| `Host` is `127.0.0.1:<port>`; no `Origin` header               | `403` `Forbidden`, `text/plain`                                                       |
+| `Authorization: Bearer <secret>`, compared as research R3 says | `403` `Forbidden`, `text/plain`                                                       |
+| the first segment is a cluster id of the catalog               | `404` `Not Found`, `text/plain`                                                       |
+| the cluster is connected                                       | `503`, the `Status` "Cluster `<id>` is not connected" of spec 009's api-kube contract |
 
 Every answer carries `Cache-Control: no-store`. A refusal is logged with its
 check, never with a header's value.
+
+An upgrade (`Connection: upgrade`, as kubectl's exec, attach and
+port-forward send) that passes the checks is passed through, as the Electron
+build's proxy passes it (`specs/005-terminal-pty`, research R11): the request
+goes to the API server with the context's credentials and its `Upgrade`; on
+`101` the tool gets `101` with the API server's `Upgrade`, and its connection
+and the API server's are joined until either ends or the cluster
+disconnects; any other answer goes back whole.
 
 Then the request goes to the cluster's API server through `ClusterClient::send`
 of spec 009, the cluster segment removed: the method, the rest of the path,

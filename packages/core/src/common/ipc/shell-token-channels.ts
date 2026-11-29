@@ -8,8 +8,9 @@ import { getRequestChannel } from "@freelensapp/messaging";
 import type { ClusterId } from "../cluster-types";
 
 // Typed channels of the legacy shell token requests (specs/002-messaging-for-tauri, research R11).
-// The token is binary, so the Tauri build needs another type for it (contracts/channel-list.md).
-export const clusterShellTokenChannel = getRequestChannel<[clusterId: ClusterId, tabId: string], Uint8Array>(
+// The token travels as standard base64 text, which every transport carries; the
+// requesters decode it into the bytes `TerminalApi` takes (specs/005-terminal-pty, research R6).
+export const clusterShellTokenChannel = getRequestChannel<[clusterId: ClusterId, tabId: string], string>(
   "cluster:shell-api",
 );
-export const standaloneShellTokenChannel = getRequestChannel<string, Uint8Array>("app:standalone-shell-api");
+export const standaloneShellTokenChannel = getRequestChannel<string, string>("app:standalone-shell-api");

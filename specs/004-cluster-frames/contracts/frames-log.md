@@ -80,8 +80,10 @@ that never prints `done`.
 `outside address` counts as `blocked` only when the page receives a
 `securitypolicyviolation` event for it, so that a failure of the network is
 not taken for the policy. `frame permissions` counts as `blocked` when the
-frame carries exactly the `sandbox` of research R12 and no `allow` attribute:
-what FR-026 asks is that the page grants none. A refused clipboard write is
+frame carries exactly the `sandbox` of research R12 and exactly
+`allow="clipboard-read; clipboard-write"`: FR-026 asks that the page grant
+no permission but the ones a later spec grants, and `specs/005-terminal-pty`
+grants the clipboard to the frame's terminals (its research R14). A refused clipboard write is
 no evidence, because WebKit may refuse it for want of a user gesture alone
 (unverified). This checks what the page sets up, not what WebKit enforces;
 the engine's side of FR-024 is shown by the `open window` and `move`

@@ -354,6 +354,9 @@ pub enum Answer {
         pause: Duration,
         length: bool,
     },
+    /// `101 Switching Protocols` to `protocol`, then every byte that comes
+    /// sent back, as exec or attach would answer what it is sent.
+    Upgrade { protocol: String },
 }
 
 impl Answer {
@@ -809,6 +812,27 @@ impl FakeApi {
                 Box::pin(self.respond(stream, *answer)).await
             }
             Answer::DropBeforeHead => false,
+            Answer::Upgrade { protocol } => {
+                let head = format!(
+                    "HTTP/1.1 101 Switching Protocols\r\nconnection: Upgrade\r\nupgrade: {protocol}\r\n\r\n"
+                );
+                if stream.write_all(head.as_bytes()).await.is_err() {
+                    return false;
+                }
+                let mut buffer = [0u8; 4096];
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return false,
+                        Ok(read) => {
+                            if stream.write_all(&buffer[..read]).await.is_err()
+                                || stream.flush().await.is_err()
+                            {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            }
             Answer::DropAfterHead { status, partial } => {
                 let head = format!(
                     "HTTP/1.1 {status} {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",

@@ -59,7 +59,11 @@ struct Inner {
     /// The clusters being deleted (`set-cluster-as-deleting`).
     deleting: Mutex<HashSet<String>>,
     watches: Mutex<Option<watch::Watches>>,
+    /// Told the id of each cluster that disconnects.
+    disconnect_listeners: Mutex<Vec<DisconnectListener>>,
 }
+
+type DisconnectListener = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// Built once at startup and cloned into every area that needs a cluster.
 #[derive(Clone)]
@@ -80,6 +84,7 @@ impl Clusters {
                 sent: Mutex::new(HashMap::new()),
                 deleting: Mutex::new(HashSet::new()),
                 watches: Mutex::new(None),
+                disconnect_listeners: Mutex::new(Vec::new()),
             }),
         };
         // What a plugin writes to stderr, as an error update of its cluster.
@@ -116,8 +121,10 @@ impl Clusters {
         self.own_client(id).await
     }
 
-    /// The client of the core's own requests, connected or not.
-    async fn own_client(&self, id: &str) -> Result<ClusterClient, ClientError> {
+    /// The client of the core's own requests, connected or not: also for a
+    /// request that must reach the API server after a disconnect, as the
+    /// deletion of a node terminal's pod (`specs/005-terminal-pty`).
+    pub async fn own_client(&self, id: &str) -> Result<ClusterClient, ClientError> {
         self.inner.clients.client(id, &self.shell()).await
     }
 
@@ -139,6 +146,16 @@ impl Clusters {
     /// The watches, which a disconnect ends.
     pub fn set_watches(&self, watches: watch::Watches) {
         *self.inner.watches.lock().expect("the watches lock") = Some(watches);
+    }
+
+    /// Calls `listener` with the id of each cluster that disconnects, after
+    /// its watches ended (`specs/005-terminal-pty`, research R12).
+    pub fn on_disconnected(&self, listener: impl Fn(&str) + Send + Sync + 'static) {
+        self.inner
+            .disconnect_listeners
+            .lock()
+            .expect("the disconnect listeners lock")
+            .push(Arc::new(listener));
     }
 
     /// The connection of `id`, made on first use; `None` for a cluster not
@@ -526,6 +543,15 @@ impl Backend for ClusterBackend {
                 .clone();
             if let Some(watches) = watches {
                 watches.end_cluster(&self.id, &format!("Cluster {} is not connected", self.id));
+            }
+            let listeners = clusters
+                .inner
+                .disconnect_listeners
+                .lock()
+                .expect("the disconnect listeners lock")
+                .clone();
+            for listener in listeners {
+                listener(&self.id);
             }
         }
     }

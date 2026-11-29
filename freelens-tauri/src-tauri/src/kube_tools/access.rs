@@ -36,7 +36,7 @@ use tokio_rustls::TlsAcceptor;
 use crate::catalog::Catalog;
 use crate::cluster::api_kube::{
     forwarded_request_headers, forwarded_response_headers, is_normalized, is_watch, refusal,
-    status_body, to_cluster_route,
+    to_cluster_route,
 };
 use crate::cluster::client::REQUEST_LIMIT;
 use crate::cluster::watch::INACTIVITY_LIMIT;
@@ -122,8 +122,8 @@ pub fn split_cluster(path: &str) -> Option<(&str, &str)> {
     (!id.is_empty()).then_some((id, if below.is_empty() { "/" } else { below }))
 }
 
-/// Whether the request asks to switch protocols, which this feature leaves
-/// to the terminal and port-forward.
+/// Whether the request asks to switch protocols: kubectl's exec, attach and
+/// port-forward.
 fn is_upgrade(headers: &HeaderMap) -> bool {
     headers.contains_key(UPGRADE)
         || headers
@@ -277,6 +277,7 @@ impl Access {
                     });
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(tls), service)
+                        .with_upgrades()
                         .await;
                 });
             }
@@ -312,7 +313,9 @@ async fn answer(inner: &Inner, request: Request<Incoming>) -> Response<Body> {
         (inner.log)(&format!("[KUBE-TOOLS]: refused a request: {why}"));
         plain(403, "text/plain", "Forbidden")
     };
-    let (parts, body) = request.into_parts();
+    let (mut parts, body) = request.into_parts();
+    // The tool's side of an upgrade, which the answer of `upgrade` completes.
+    let on_upgrade = parts.extensions.remove::<hyper::upgrade::OnUpgrade>();
     let path_and_query = parts
         .uri
         .path_and_query()
@@ -333,17 +336,6 @@ async fn answer(inner: &Inner, request: Request<Incoming>) -> Response<Body> {
     if inner.catalog.cluster(id).is_none() {
         return plain(404, "text/plain", "Not Found");
     }
-    if is_upgrade(&parts.headers) {
-        return plain(
-            400,
-            "application/json",
-            status_body(
-                400,
-                "BadRequest",
-                "upgrade requests through the application are not available yet",
-            ),
-        );
-    }
     let target = match parts.uri.query() {
         Some(query) => format!("{below}?{query}"),
         None => below.to_string(),
@@ -355,6 +347,9 @@ async fn answer(inner: &Inner, request: Request<Incoming>) -> Response<Body> {
             return plain(status, kind, body);
         }
     };
+    if is_upgrade(&parts.headers) {
+        return upgrade(inner, id, &target, &parts, on_upgrade, client).await;
+    }
     let Ok(sent) = body.collect().await.map(|body| body.to_bytes().to_vec()) else {
         return plain(400, "text/plain", "Bad Request");
     };
@@ -423,6 +418,82 @@ async fn answer(inner: &Inner, request: Request<Incoming>) -> Response<Body> {
         .expect("a valid response");
     *response.headers_mut() = headers;
     response
+}
+
+/// An upgrade of a tool, as kubectl's exec and attach send it, passed through
+/// as the Electron build's proxy passes it (`specs/005-terminal-pty`,
+/// research R11): the request with the context's credentials and its
+/// `Upgrade`, then, on `101`, the tool's connection and the API server's
+/// joined until either ends or the cluster disconnects. Any other answer goes
+/// back whole.
+async fn upgrade(
+    inner: &Inner,
+    id: &str,
+    target: &str,
+    parts: &http::request::Parts,
+    downstream: Option<hyper::upgrade::OnUpgrade>,
+    client: crate::cluster::client::ClusterClient,
+) -> Response<Body> {
+    let Ok(mut outgoing) = Request::builder()
+        .method(parts.method.clone())
+        .uri(target)
+        .body(Vec::new())
+    else {
+        return plain(400, "text/plain", "Bad Request");
+    };
+    let mut headers = forwarded_request_headers(&parts.headers);
+    // The hop-by-hop headers that make it an upgrade.
+    if let Some(protocol) = parts.headers.get(UPGRADE) {
+        headers.insert(UPGRADE, protocol.clone());
+    }
+    headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
+    *outgoing.headers_mut() = headers;
+    let response = match tokio::time::timeout(inner.limits.request, client.send(outgoing)).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(error)) => {
+            let (status, kind, body) = refusal(id, &error);
+            return plain(status, kind, body);
+        }
+        Err(_) => {
+            let (status, kind, body) = refusal(id, &ClientError::Timeout);
+            return plain(status, kind, body);
+        }
+    };
+    let status = response.status();
+    let mut headers = forwarded_response_headers(response.headers());
+    if status != StatusCode::SWITCHING_PROTOCOLS {
+        let body = response
+            .into_body()
+            .collect()
+            .await
+            .map(|body| body.to_bytes().to_vec())
+            .unwrap_or_default();
+        return whole(status.as_u16(), headers, body);
+    }
+    if let Some(protocol) = response.headers().get(UPGRADE) {
+        headers.insert(UPGRADE, protocol.clone());
+    }
+    headers.insert(CONNECTION, HeaderValue::from_static("Upgrade"));
+    let upstream = hyper::upgrade::on(response);
+    tokio::spawn(async move {
+        let Some(downstream) = downstream else {
+            return;
+        };
+        let (Ok(upstream), Ok(downstream)) = tokio::join!(upstream, downstream) else {
+            return;
+        };
+        let (mut upstream, mut downstream) = (TokioIo::new(upstream), TokioIo::new(downstream));
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut downstream, &mut upstream) => {}
+            () = client.closed() => {}
+        }
+    });
+    let mut answer = Response::builder()
+        .status(StatusCode::SWITCHING_PROTOCOLS)
+        .body(Full::new(Bytes::new()).boxed())
+        .expect("a valid response");
+    *answer.headers_mut() = headers;
+    answer
 }
 
 /// The body of a forwarded answer, fed by the task that reads the API

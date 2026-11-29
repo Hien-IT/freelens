@@ -237,6 +237,31 @@ impl Sender {
         }
     }
 
+    /// Sends to the queue of `view` alone after ending the waiting message of
+    /// `key`, so that a later `send_appending_to` of `key` starts a new
+    /// message after this one (`specs/005-terminal-pty/contracts/channels.md`).
+    pub fn send_after<M: Serialize + 'static>(
+        &self,
+        view: &View,
+        channel: MessageChannel<M>,
+        key: &str,
+        message: &M,
+    ) {
+        match to_payload(message) {
+            Ok(payload) => self.queues.push_after(view, channel.id, key, payload),
+            Err(error) => (self.queues.log)(&format!(
+                "Messaging: cannot send on \"{}\": {error}",
+                channel.id
+            )),
+        }
+    }
+
+    /// The length in bytes of the text that waits for `view` under `key`
+    /// (`specs/005-terminal-pty/contracts/channels.md`).
+    pub fn appending_len(&self, view: &View, key: &str) -> usize {
+        self.queues.appending_len(view, key)
+    }
+
     /// Closes the queues of the views that are gone (research R5 of spec 004).
     pub fn sweep(&self) {
         self.queues.sweep();

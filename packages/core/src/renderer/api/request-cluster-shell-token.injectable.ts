@@ -22,10 +22,13 @@ const requestClusterShellTokenInjectable = getInjectable({
     const hostedClusterId = di.inject(hostedClusterIdInjectable);
     const requestFromChannel = di.inject(requestFromChannelInjectionToken);
 
-    return (tabId) => {
+    return async (tabId) => {
       assert(hostedClusterId, "Can only request a cluster shell token within a cluster frame");
 
-      return requestFromChannel(clusterShellTokenChannel, [hostedClusterId, tabId]);
+      // The channel answers base64 text (shell-token-channels.ts).
+      const text = await requestFromChannel(clusterShellTokenChannel, [hostedClusterId, tabId]);
+
+      return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
     };
   },
 });

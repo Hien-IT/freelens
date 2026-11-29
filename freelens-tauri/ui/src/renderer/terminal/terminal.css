@@ -1,0 +1,39 @@
+/**
+ * Copyright (c) Freelens Authors. All rights reserved.
+ * Licensed under MIT License. See LICENSE in root directory for more information.
+ */
+
+/* The terminal dock of the Tauri build's pages (specs/005-terminal-pty). */
+
+.terminal-dock {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.terminal-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.terminal-tab button[aria-selected="true"] {
+  font-weight: bold;
+}
+
+.terminal-body {
+  position: relative;
+  height: 320px;
+  background: #000;
+}
+
+.terminal-view {
+  position: absolute;
+  inset: 0;
+  padding: 4px;
+}
+
+.terminal-view[hidden] {
+  display: none;
+}

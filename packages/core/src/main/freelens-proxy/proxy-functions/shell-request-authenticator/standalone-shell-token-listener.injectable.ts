@@ -14,7 +14,7 @@ const standaloneShellTokenListenerInjectable = getRequestChannelListenerInjectab
   getHandler: (di) => {
     const authenticator = di.inject(shellRequestAuthenticatorInjectable);
 
-    return (tabId) => authenticator.mint(standaloneShellScope, tabId);
+    return async (tabId) => Buffer.from(await authenticator.mint(standaloneShellScope, tabId)).toString("base64");
   },
 });
 

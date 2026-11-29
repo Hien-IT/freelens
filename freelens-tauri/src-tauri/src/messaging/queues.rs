@@ -350,6 +350,44 @@ impl Queues {
         self.report(events);
     }
 
+    /// Appends a message to the queue of `view` as `push_to` does, after
+    /// ending the waiting message of `key`, so that a later `push_appending`
+    /// of `key` starts a new message after this one
+    /// (`specs/005-terminal-pty/contracts/channels.md`).
+    pub fn push_after(&self, view: &View, channel: &str, key: &str, payload: Option<Value>) {
+        self.record(Some(view), channel, &payload);
+        let mut events = Vec::new();
+        {
+            let mut state = self.state.lock().expect("the queues lock");
+            self.close_idle(&mut state, Instant::now(), &mut events);
+            if let Some(queue) = state.queues.get_mut(view) {
+                queue.unsent.remove(key);
+            }
+            self.append(&mut state, view, channel, payload, &mut events);
+        }
+        self.report(events);
+    }
+
+    /// The length in bytes of the `text` of `key`'s waiting message in the
+    /// queue of `view`; 0 when none waits or the view has no open queue.
+    pub fn appending_len(&self, view: &View, key: &str) -> usize {
+        let state = self.state.lock().expect("the queues lock");
+        let Some(queue) = state.queues.get(view) else {
+            return 0;
+        };
+        let Some(&seq) = queue.unsent.get(key) else {
+            return 0;
+        };
+        queue
+            .messages
+            .iter()
+            .find(|message| message.seq == seq)
+            .and_then(|message| message.payload.as_ref())
+            .and_then(|payload| payload.get("text"))
+            .and_then(Value::as_str)
+            .map_or(0, str::len)
+    }
+
     /// Closes the queues that have been idle too long, as a poll or a send
     /// would, so that their views are known to be gone without either.
     pub fn sweep(&self) {
@@ -896,5 +934,57 @@ mod tests {
         let two = View::Cluster("two".into());
         queues.push_appending(&two, "data", "w1", text("w1", "a"));
         assert!(!queues.is_open(&two));
+    }
+
+    // The additions of specs/005-terminal-pty (contracts/channels.md): a
+    // message that ends a key's waiting one, and the size of that one.
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_sent_after_ends_the_key_s_waiting_message() {
+        let (queues, _) = queues();
+        let one = View::Cluster("one".into());
+        queues.poll(one.clone(), "s1", 0).await;
+        queues.push_appending(&one, "data", "t", text("t", "a"));
+        queues.push_after(&one, "data", "t", Some(serde_json::json!({"status": 1})));
+        queues.push_appending(&one, "data", "t", text("t", "b"));
+
+        let answered = queues.poll(one, "s1", 0).await;
+        let payloads: Vec<_> = answered
+            .iter()
+            .map(|message| message.payload.clone())
+            .collect();
+        assert_eq!(
+            payloads,
+            [
+                Some(text("t", "a")),
+                Some(serde_json::json!({"status": 1})),
+                Some(text("t", "b")),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_sent_after_without_a_waiting_one_is_appended() {
+        let (queues, _) = queues();
+        let one = View::Cluster("one".into());
+        queues.poll(one.clone(), "s1", 0).await;
+        queues.push_after(&one, "data", "t", None);
+        assert_eq!(seqs(&queues.poll(one, "s1", 0).await), [1]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_waiting_text_of_a_key_is_measured_until_a_poll_answers_it() {
+        let (queues, _) = queues();
+        let one = View::Cluster("one".into());
+        assert_eq!(queues.appending_len(&one, "t"), 0);
+        queues.poll(one.clone(), "s1", 0).await;
+        assert_eq!(queues.appending_len(&one, "t"), 0);
+        queues.push_appending(&one, "data", "t", text("t", "abc"));
+        assert_eq!(queues.appending_len(&one, "t"), 3);
+        queues.push_appending(&one, "data", "t", text("t", "dé"));
+        assert_eq!(queues.appending_len(&one, "t"), 6);
+        assert_eq!(queues.appending_len(&one, "other"), 0);
+        queues.poll(one.clone(), "s1", 0).await;
+        assert_eq!(queues.appending_len(&one, "t"), 0);
     }
 }

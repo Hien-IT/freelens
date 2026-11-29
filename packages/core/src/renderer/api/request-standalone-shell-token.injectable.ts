@@ -19,7 +19,12 @@ const requestStandaloneShellTokenInjectable = getInjectable({
   instantiate: (di): RequestShellToken => {
     const requestFromChannel = di.inject(requestFromChannelInjectionToken);
 
-    return (tabId) => requestFromChannel(standaloneShellTokenChannel, tabId);
+    return async (tabId) => {
+      // The channel answers base64 text (shell-token-channels.ts).
+      const text = await requestFromChannel(standaloneShellTokenChannel, tabId);
+
+      return Uint8Array.from(atob(text), (character) => character.charCodeAt(0));
+    };
   },
 });
 

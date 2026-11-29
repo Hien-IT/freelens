@@ -91,10 +91,10 @@ failure answers ([contracts/access.md](./contracts/access.md)):
 2. `Host` is `127.0.0.1:<port>`, no `Origin`;
 3. `Authorization: Bearer <secret>`;
 4. the first path segment names a cluster of the catalog;
-5. not an upgrade;
-6. the cluster is connected;
-7. forwarded with the cluster's credentials, the rest of the path to the API
-   server.
+5. the cluster is connected;
+6. forwarded with the cluster's credentials, the rest of the path to the API
+   server; an upgrade joined to the API server's on `101`
+   (`specs/005-terminal-pty`, research R11).
 
 ## Apply run
 

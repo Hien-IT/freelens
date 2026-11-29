@@ -17,6 +17,9 @@
     "@freelensapp/messaging-for-tauri": "workspace:^",
     "@ogre-tools/injectable": "catalog:",
     "@ogre-tools/injectable-extension-for-mobx": "catalog:",
+    "@xterm/addon-fit": "catalog:",
+    "@xterm/addon-web-links": "catalog:",
+    "@xterm/xterm": "catalog:",
     "mobx": "catalog:"
   },
   "devDependencies": {

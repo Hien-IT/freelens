@@ -462,6 +462,12 @@ switched, one closed and reopened) runs on the branch and on `main`.
   (FR-026);
 - the Electron build is not changed.
 
+`specs/005-terminal-pty` changes two of these for its terminals, as FR-026
+leaves a later spec to: both policies gain `style-src 'self' 'unsafe-inline'`,
+for the style elements xterm creates (its research R15), and each frame gets
+`allow="clipboard-read; clipboard-write"`, as the Electron build's frames have
+it (its research R14). The scripts of each page stay its own.
+
 **Alternatives considered**: an `on_navigation` rule that refuses a cluster
 host for the main window (the handler cannot tell the main window from a
 frame, so it would refuse the frames as well); a stricter `frame-src` on the

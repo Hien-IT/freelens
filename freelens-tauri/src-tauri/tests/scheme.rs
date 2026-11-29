@@ -95,7 +95,7 @@ async fn the_main_host_serves_the_catalog_page() {
     assert_eq!(body(&response), "index.html");
     assert_eq!(
         csp(&response),
-        "default-src 'self'; frame-src freelens-app:; frame-ancestors 'none'"
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src freelens-app:; frame-ancestors 'none'"
     );
 }
 
@@ -107,7 +107,7 @@ async fn a_cluster_host_serves_the_cluster_page() {
     assert_eq!(body(&response), "cluster.html");
     assert_eq!(
         csp(&response),
-        "default-src 'self'; frame-ancestors freelens-app://renderer.freelens.app"
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors freelens-app://renderer.freelens.app"
     );
 }
 
@@ -439,11 +439,11 @@ async fn the_policies_of_the_two_pages_match_the_table() {
     let f = fixture();
     assert_eq!(
         csp(&get(&f, &format!("{MAIN}/")).await),
-        "default-src 'self'; frame-src freelens-app:; frame-ancestors 'none'"
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src freelens-app:; frame-ancestors 'none'"
     );
     assert_eq!(
         csp(&get(&f, &format!("{}/", cluster_host(&f, 0))).await),
-        "default-src 'self'; frame-ancestors freelens-app://renderer.freelens.app"
+        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors freelens-app://renderer.freelens.app"
     );
 }
 

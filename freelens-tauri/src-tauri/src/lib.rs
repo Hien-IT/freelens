@@ -15,6 +15,7 @@ pub mod options;
 pub mod routes;
 pub mod scheme;
 pub mod stores;
+pub mod terminal;
 pub mod version;
 
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub struct Core {
     pub catalog: Catalog,
     pub clusters: cluster::Clusters,
     pub kube_tools: kube_tools::KubeTools,
+    pub terminals: terminal::Terminals,
 }
 
 /// The check runs whose channels the core registers.
@@ -131,6 +133,17 @@ fn build(
         },
     );
     kube_tools::register_channels(&mut channels, &kube_tools)?;
+    // The terminals of specs/005-terminal-pty.
+    let terminals = terminal::Terminals::new(
+        &clusters,
+        &kube_tools,
+        stores,
+        &catalog,
+        channels.sender(),
+        Arc::clone(log),
+        &version,
+    );
+    terminals.register(&mut channels)?;
     if checks.messaging {
         messaging::check::register(&mut channels, announcements, Arc::clone(log))?;
     }
@@ -144,6 +157,7 @@ fn build(
         catalog,
         clusters,
         kube_tools,
+        terminals,
     })
 }
 
@@ -202,6 +216,7 @@ pub fn run() {
         messaging,
         clusters,
         kube_tools,
+        terminals,
         ..
     } = match register_core(
         checks,
@@ -419,6 +434,10 @@ pub fn run() {
             // `run`, so the lock is released here.
             if let tauri::RunEvent::Exit = event {
                 stopping.stop();
+                // No shell a terminal started keeps running, and the node
+                // terminals' pods are deleted while their clusters are still
+                // connected (specs/005-terminal-pty, FR-010, FR-013).
+                terminals.stop_all();
                 // Every cluster disconnected and every credential plugin
                 // killed (FR-024).
                 quitting.disconnect_all();

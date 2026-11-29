@@ -27,9 +27,13 @@ describe("shell request authenticator", () => {
     }
 
     // A request channel carries the list of the legacy arguments when there are several.
-    const token = (await handler(args.length > 1 ? args : args[0])) as Uint8Array;
+    const token: unknown = await handler(args.length > 1 ? args : args[0]);
 
-    return Buffer.from(token).toString("base64");
+    // The channels answer the token as base64 text, which every transport
+    // carries (specs/005-terminal-pty, research R6).
+    expect(typeof token).toBe("string");
+
+    return token as string;
   };
 
   beforeEach(() => {
@@ -49,6 +53,16 @@ describe("shell request authenticator", () => {
       di.inject(standaloneShellTokenListenerInjectable),
     ]) {
       handlers.set(listener.channel.id, listener.handler as Handler);
+    }
+  });
+
+  it("answers each channel with the 128 bytes of the token as standard base64", async () => {
+    for (const token of [
+      await mint("cluster:shell-api", "some-cluster-id", "some-tab-id"),
+      await mint("app:standalone-shell-api", "some-tab-id"),
+    ]) {
+      expect(token).toMatch(/^[A-Za-z0-9+/]+=*$/);
+      expect(Buffer.from(token, "base64")).toHaveLength(128);
     }
   });
 
