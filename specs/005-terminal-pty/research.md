@@ -12,12 +12,12 @@ decision of this plan. Paths under `packages/core/src` are written from there
 **Decision**: `portable-pty` 0.9.0 (MIT, from the wezterm repository) opens
 each terminal's pty in the core. Per terminal: one blocking reader thread,
 one writer thread fed by a channel, and the master kept for `resize`. A
-shell is ended with `Child::kill`, which sends `SIGHUP`, as node-pty's
-`kill()` does by default (**Verified**, node-pty 1.2.0-beta.18
-`unixTerminal.js:230`). At quit every remaining shell gets `SIGTERM`, as the
-Electron build's `clean-up-shell-sessions.injectable.ts` sends it with
-`process.kill(pid)` (**Verified**), then `SIGHUP`, and `SIGKILL` to its
-process group if it still runs after 1 s (R12).
+shell is ended with `SIGHUP`, as node-pty's `kill()` does by default
+(**Verified**, node-pty 1.2.0-beta.18 `unixTerminal.js:230`). At quit every
+remaining shell gets `SIGTERM`, as the Electron build's
+`clean-up-shell-sessions.injectable.ts` sends it with `process.kill(pid)`
+(**Verified**), then `SIGHUP`. Either way, the shell's process group gets
+`SIGKILL` if the shell still runs 1 s later (R12).
 
 A spike outside the repository (**Verified**, 2026-11-29) opened
 `/bin/zsh -l` in a pty of 30 rows and 80 columns with
@@ -363,7 +363,8 @@ tungstenite to the core for one use).
 **Decision**: A `Terminals` handle keeps the running terminals by
 `(scope, tab id)`, with the view that owns each.
 
-- `terminal:close` from the owner ends the shell (`SIGHUP`), deletes a node
+- `terminal:close` from the owner ends the shell (`SIGHUP`, and `SIGKILL` to
+  its process group if it still runs 1 s later, below), deletes a node
   terminal's pod, and forgets the terminal.
 - A shell that exits is reported (R10) and forgotten.
 - A view whose queue restarts or closes keeps its terminals running; a
@@ -399,10 +400,10 @@ shell ignores `SIGTERM`. The test types `printf 'P%sQ\n' $$; exec sleep 300`
 and stops once the pid is printed; at that moment the last of its three
 shells was still `/bin/bash`, between its `printf` and its `exec`
 (`proc_pidpath`), and 1.5 s later its pid was `sleep 300`. With 500 ms
-between the printed pid and `stop_all`, the test passed. What the child inherits plays no
-part: portable-pty resets `SIGHUP`, `SIGTERM` and the other dispositions to
-their defaults, clears the signal mask and calls `setsid` before it runs the
-shell (`src/unix.rs` of portable-pty 0.9.0).
+between the printed pid and `stop_all`, the test passed. What the child
+inherits plays no part: portable-pty resets `SIGHUP`, `SIGTERM` and the other
+dispositions to their defaults, clears the signal mask and calls `setsid`
+before it runs the shell (`src/unix.rs` of portable-pty 0.9.0).
 
 `SIGHUP` after the `SIGTERM` was not enough either (**Verified**: 8 runs of
 10 failed the same way). bash 3.2, the `/bin/sh` of macOS, took both signals
@@ -415,17 +416,28 @@ is that no signal a shell may catch closes the window.
 **Decision**: `Session::stop` sends the shell `SIGTERM` and then `SIGHUP`,
 the two signals the Electron build's quit gives it, so that a shell at its
 prompt, and a program that handles them, ends as it does there. `stop_all`
-then waits at most 1 s (`QUIT_STOP_LIMIT`) for the shells to be reaped, and
+then waits at most 1 s (`session::GRACE`) for the shells to be reaped, and
 sends `SIGKILL` to the process group of each one still running: the shell
 leads its group because of `setsid`, whatever it has become through `exec`.
-The wait runs within the 2 s the quit already gives the pods' deletion. No
-signal goes to a shell that has been reaped, whose pid may then be another
-process's. `stop_all_kills_what_ignores_its_signals` runs
-`trap '' TERM HUP; exec sleep 300`, which only the `SIGKILL` ends. A job that
-an interactive shell runs in a process group of its own is not killed: it
-gets the `SIGHUP` the shell passes on to its jobs as it ends (bash(1),
-"SIGNALS"), and one that ignores `SIGHUP` outlives the quit, as it outlives
-the close of any terminal.
+The wait runs within the 2 s the quit already gives the pods' deletion, and
+ends before the process does. No signal goes to a shell that has been reaped,
+whose pid may then be another process's.
+`stop_all_kills_what_ignores_its_signals` runs
+`trap '' TERM HUP; exec sleep 300`, which only the `SIGKILL` ends.
+
+**Closes.** A close, and a cluster's disconnect, end a terminal with
+`SIGHUP`, as node-pty's `kill()` does, and the same window applies: a close
+sent right after the printed pid left `sleep 300` running in 9 runs of 10
+(**Verified**). `Session::kill` therefore also sends `SIGKILL` to the shell's
+process group if the shell is not reaped 1 s later, from a thread of its own,
+so that the close does not wait for it.
+`a_close_leaves_nothing_of_its_terminal_running` closes one terminal in that
+window and one that ran `trap '' HUP; exec sleep 300`.
+
+Neither kills a job that an interactive shell runs in a process group of its
+own: it gets the `SIGHUP` the shell passes on to its jobs as it ends
+(bash(1), "SIGNALS"), and one that ignores `SIGHUP` outlives its terminal, as
+it does in any terminal.
 
 ## R13. The docks of the Tauri build's pages
 

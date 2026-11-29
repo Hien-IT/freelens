@@ -96,6 +96,9 @@ runs `/usr/bin/pbcopy` and `/usr/bin/pbpaste`; the text is never logged.
 | the application quits                 | `SIGTERM`, `SIGHUP`, `SIGKILL` if still running; pods deleted   |
 | the owner's queue restarts or closes  | nothing; the shell keeps running                                |
 
+After each `SIGHUP` above, the shell's process group gets `SIGKILL` if the
+shell still runs 1 s later (research R12).
+
 ## What is never logged
 
 Tokens, input, output and the environment. The log has the open of a

@@ -9,12 +9,11 @@
 
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
-use portable_pty::{ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
+use portable_pty::{CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem};
 
 use crate::foundation::shell_env::Env;
 
@@ -28,6 +27,9 @@ const PAUSE_CHECK: Duration = Duration::from_millis(20);
 const READ_SIZE: usize = 64 * 1024;
 /// How long an exit waits for the reader to drain the pty.
 const DRAIN: Duration = Duration::from_millis(200);
+/// How long a shell has to end after its signals before its process group is
+/// killed (research R12).
+pub const GRACE: Duration = Duration::from_secs(1);
 
 /// What to start.
 pub struct Spawn {
@@ -53,12 +55,60 @@ pub struct Hooks {
 pub struct Session {
     master: Mutex<Box<dyn MasterPty + Send>>,
     input: mpsc::Sender<Vec<u8>>,
-    killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
-    /// Set once the shell has ended and been reaped, when its pid may belong
-    /// to another process.
-    exited: Arc<AtomicBool>,
+    reaped: Arc<Reaped>,
     last_output: Arc<Mutex<String>>,
+}
+
+/// Whether the shell has ended and been reaped, after which its pid may
+/// belong to another process.
+#[derive(Default)]
+struct Reaped {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Reaped {
+    fn set(&self) {
+        *self.done.lock().expect("the reaped lock") = true;
+        self.changed.notify_all();
+    }
+
+    fn get(&self) -> bool {
+        *self.done.lock().expect("the reaped lock")
+    }
+
+    /// Waits until the shell is reaped or `deadline` passes; whether it is.
+    fn wait_until(&self, deadline: Instant) -> bool {
+        let mut done = self.done.lock().expect("the reaped lock");
+        while !*done {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            done = self
+                .changed
+                .wait_timeout(done, left)
+                .expect("the reaped lock")
+                .0;
+        }
+        true
+    }
+
+    /// Sends `signal` to `pid`, or to its process group, unless the shell has
+    /// been reaped.
+    fn signal(&self, pid: Option<u32>, signal: libc::c_int, group: bool) {
+        if self.get() {
+            return;
+        }
+        if let Some(pid) = pid.and_then(|pid| i32::try_from(pid).ok()) {
+            let target = if group { -pid } else { pid };
+            // SAFETY: a plain system call on a process the core started.
+            unsafe {
+                libc::kill(target, signal);
+            }
+        }
+    }
 }
 
 impl Session {
@@ -83,7 +133,6 @@ impl Session {
             .map_err(|error| error.to_string())?;
         drop(pair.slave);
         let pid = child.process_id();
-        let killer = child.clone_killer();
         let mut reader = pair
             .master
             .try_clone_reader()
@@ -94,7 +143,7 @@ impl Session {
             .map_err(|error| error.to_string())?;
 
         let last_output = Arc::new(Mutex::new(String::new()));
-        let exited = Arc::new(AtomicBool::new(false));
+        let reaped = Arc::new(Reaped::default());
         let (drained_tx, drained_rx) = mpsc::channel::<()>();
         let Hooks {
             mut output,
@@ -103,13 +152,12 @@ impl Session {
         } = hooks;
 
         let keeping = Arc::clone(&last_output);
-        let ended = Arc::clone(&exited);
-        let reaped = Arc::clone(&exited);
+        let ended = Arc::clone(&reaped);
         std::thread::spawn(move || {
             let mut decoder = Utf8Decoder::default();
             let mut buffer = vec![0u8; READ_SIZE];
             loop {
-                while waiting() > PAUSE_ABOVE && !ended.load(Ordering::SeqCst) {
+                while waiting() > PAUSE_ABOVE && !ended.get() {
                     std::thread::sleep(PAUSE_CHECK);
                 }
                 match reader.read(&mut buffer) {
@@ -139,9 +187,10 @@ impl Session {
             }
         });
 
+        let waited = Arc::clone(&reaped);
         std::thread::spawn(move || {
             let code = child.wait().map_or(1, |status| status.exit_code());
-            reaped.store(true, Ordering::SeqCst);
+            waited.set();
             let _ = drained_rx.recv_timeout(DRAIN);
             on_exit(code);
         });
@@ -149,9 +198,8 @@ impl Session {
         Ok(Self {
             master: Mutex::new(pair.master),
             input,
-            killer: Mutex::new(killer),
             pid,
-            exited,
+            reaped,
             last_output,
         })
     }
@@ -169,55 +217,55 @@ impl Session {
             .resize(size(cols, rows));
     }
 
-    /// Ends the shell with `SIGHUP`, as node-pty's `kill()` does.
+    /// Ends the shell with `SIGHUP`, as node-pty's `kill()` does, and kills
+    /// its process group if it still runs [`GRACE`] later, without waiting
+    /// for it here (research R12).
     pub fn kill(&self) {
-        let _ = self.killer.lock().expect("the killer lock").kill();
+        self.reaped.signal(self.pid, libc::SIGHUP, false);
+        let (pid, reaped) = (self.pid, Arc::clone(&self.reaped));
+        std::thread::spawn(move || {
+            if !reaped.wait_until(Instant::now() + GRACE) {
+                reaped.signal(pid, libc::SIGKILL, true);
+            }
+        });
     }
 
     /// Ends the shell as the Electron build's quit does: `SIGTERM`, which its
     /// clean-up sends, then `SIGHUP`, which the close of the pty at the end of
     /// its process sends (research R12). An interactive shell ignores
     /// `SIGTERM`, and the core's pty stays open while the shell runs, so the
-    /// hangup is sent here.
+    /// hangup is sent here. What is left running is the caller's to
+    /// [`kill_group`], as a quit has to before the process ends.
+    ///
+    /// [`kill_group`]: Self::kill_group
     pub fn stop(&self) {
-        self.signal(libc::SIGTERM, false);
-        self.signal(libc::SIGHUP, false);
+        self.reaped.signal(self.pid, libc::SIGTERM, false);
+        self.reaped.signal(self.pid, libc::SIGHUP, false);
     }
 
-    /// Kills the shell's process group with `SIGKILL`: what a [`stop`] left
-    /// running, such as a program that ignores both signals, or the program
-    /// an interactive shell runs with `exec` right after the signals reached
-    /// the shell, which they did not end (research R12).
-    ///
-    /// [`stop`]: Self::stop
+    /// Kills the shell's process group with `SIGKILL`: what its signals left
+    /// running, such as a program that ignores them, or the program an
+    /// interactive shell runs with `exec` right after the signals reached the
+    /// shell, which they did not end (research R12).
     pub fn kill_group(&self) {
         // The shell is a session leader (portable-pty calls `setsid`), so its
         // pid is its process group's id, whatever it ran with `exec`.
-        self.signal(libc::SIGKILL, true);
+        self.reaped.signal(self.pid, libc::SIGKILL, true);
     }
 
     /// Whether the shell has ended and been reaped.
     pub fn has_exited(&self) -> bool {
-        self.exited.load(Ordering::SeqCst)
+        self.reaped.get()
+    }
+
+    /// Waits until the shell has ended and been reaped, or `deadline` passes;
+    /// whether it has.
+    pub fn wait_until(&self, deadline: Instant) -> bool {
+        self.reaped.wait_until(deadline)
     }
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
-    }
-
-    /// Sends `signal` to the shell, or to its process group, unless the shell
-    /// has been reaped, after which its pid may be another process's.
-    fn signal(&self, signal: libc::c_int, group: bool) {
-        if self.has_exited() {
-            return;
-        }
-        if let Some(pid) = self.pid.and_then(|pid| i32::try_from(pid).ok()) {
-            let target = if group { -pid } else { pid };
-            // SAFETY: a plain system call on a process the core started.
-            unsafe {
-                libc::kill(target, signal);
-            }
-        }
     }
 
     /// The text of the last read, as the Electron build's `lastOutputs` keeps it.
@@ -277,7 +325,7 @@ impl Utf8Decoder {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     use super::*;
@@ -438,6 +486,21 @@ mod tests {
         assert!(!run.session.has_exited());
         run.session.kill_group();
         assert!(run.exit.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_kill_kills_the_group_of_what_ignores_its_hangup_after_the_grace() {
+        let run = run("/bin/sh", &["-c", "trap '' HUP; echo ready; exec sleep 30"]);
+        until(&run.output, "ready");
+        let killed = Instant::now();
+        run.session.kill();
+        assert!(run.exit.recv_timeout(GRACE / 2).is_err());
+        assert!(
+            run.exit
+                .recv_timeout(GRACE + Duration::from_secs(5))
+                .is_ok()
+        );
+        assert!(killed.elapsed() >= GRACE);
     }
 
     #[test]

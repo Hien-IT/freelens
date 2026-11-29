@@ -1494,6 +1494,33 @@ async fn stop_all_kills_what_ignores_its_signals() {
     until_dead(&[pid], Duration::from_secs(2)).await;
 }
 
+#[tokio::test]
+async fn a_close_leaves_nothing_of_its_terminal_running() {
+    let core = terminal_core("terminal-close-ends-all", "/bin/sh").await;
+    let mut main = Poller::new(MAIN, "main");
+    main.open(&core).await;
+    let mut pids = Vec::new();
+    // A close right after the pid, as the hangup may reach the shell just
+    // before its `exec`, and one that ignores the hangup (research R12).
+    for (tab, ignore) in [("racing", ""), ("ignoring", "trap '' HUP; ")] {
+        open_standalone(&core, tab).await.unwrap();
+        main.until(&core, tab, "$ ").await;
+        stdin(
+            &core,
+            MAIN,
+            tab,
+            &format!("{ignore}printf 'P%sQ\\n' $$; exec sleep 300\r"),
+        )
+        .await;
+        pids.push(printed_pid(&output(
+            &main.until(&core, tab, "Q\r\n").await,
+            tab,
+        )));
+        send(&core, MAIN, "terminal:close", json!({"id": tab})).await;
+    }
+    until_dead(&pids, Duration::from_secs(3)).await;
+}
+
 // Node terminals (User Story 4; contracts/node-shell.md)
 //
 // pc/main/shell-session/node-shell-session/technical.test.ts (research R17).

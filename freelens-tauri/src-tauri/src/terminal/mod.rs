@@ -59,10 +59,6 @@ const INVALID: &str = "Invalid shell request";
 const CLOSED: &str = "the terminal closed";
 /// How long a quit waits for the node terminals' pods to be deleted.
 const QUIT_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// How long a quit waits for the shells to end before it kills what is left
-/// of their process groups (research R12).
-const QUIT_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
-const QUIT_STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// `terminal:open`, with the names of the Electron build's socket query.
 #[derive(Debug, Deserialize)]
@@ -780,7 +776,8 @@ impl Terminals {
             .any(|terminal| terminal.owner() == *view)
     }
 
-    /// Ends a terminal with `SIGHUP` and forgets it.
+    /// Ends a terminal with `SIGHUP`, and `SIGKILL` to its shell's process
+    /// group if it still runs [`session::GRACE`] later, and forgets it.
     fn end(&self, terminal: &Arc<Terminal>) {
         terminal.ended.store(true, Ordering::SeqCst);
         terminal.closed.notify_one();
@@ -856,9 +853,9 @@ impl Terminals {
     }
 
     /// At quit: `SIGTERM` and `SIGHUP` to every shell, and `SIGKILL` to the
-    /// process group of each one still running after [`QUIT_STOP_LIMIT`];
-    /// every node terminal's pod deleted, waiting at most
-    /// [`QUIT_DELETE_LIMIT`] for the deletions.
+    /// process group of each one still running after [`session::GRACE`],
+    /// before the process ends; every node terminal's pod deleted, waiting at
+    /// most [`QUIT_DELETE_LIMIT`] for the deletions.
     pub fn stop_all(&self) {
         let started = std::time::Instant::now();
         let all: Vec<_> = self
@@ -884,20 +881,11 @@ impl Terminals {
                 pending += 1;
             }
         }
-        let running = |terminal: &Arc<Terminal>| {
-            terminal
-                .session
-                .lock()
-                .expect("the session lock")
-                .as_ref()
-                .is_some_and(|session| !session.has_exited())
-        };
-        let stop_deadline = started + QUIT_STOP_LIMIT;
-        while all.iter().any(running) && std::time::Instant::now() < stop_deadline {
-            std::thread::sleep(QUIT_STOP_CHECK);
-        }
+        let stop_deadline = started + session::GRACE;
         for terminal in &all {
-            if let Some(session) = &*terminal.session.lock().expect("the session lock") {
+            if let Some(session) = &*terminal.session.lock().expect("the session lock")
+                && !session.wait_until(stop_deadline)
+            {
                 session.kill_group();
             }
         }
