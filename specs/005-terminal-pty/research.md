@@ -16,7 +16,8 @@ shell is ended with `Child::kill`, which sends `SIGHUP`, as node-pty's
 `kill()` does by default (**Verified**, node-pty 1.2.0-beta.18
 `unixTerminal.js:230`). At quit every remaining shell gets `SIGTERM`, as the
 Electron build's `clean-up-shell-sessions.injectable.ts` sends it with
-`process.kill(pid)` (**Verified**).
+`process.kill(pid)` (**Verified**), then `SIGHUP`, and `SIGKILL` to its
+process group if it still runs after 1 s (R12).
 
 A spike outside the repository (**Verified**, 2026-11-29) opened
 `/bin/zsh -l` in a pty of 30 rows and 80 columns with
@@ -380,9 +381,51 @@ tungstenite to the core for one use).
   disconnect the cluster, so no shell ends with it (SC-007).
 - At quit, `RunEvent::Exit` calls `Terminals::stop_all()` beside
   `disconnect_all` and `ShellEnv::stop` (`core/src/lib.rs:417-428`), which
-  sends `SIGTERM` to every shell and deletes the node terminals' pods.
+  ends every shell as below and deletes the node terminals' pods.
 
 **Rationale**: FR-011 to FR-013.
+
+**The shells at quit.** The Electron build's quit sends each shell `SIGTERM`
+(`process.kill(pid)` in `clean-up-shell-sessions.injectable.ts`) and then
+ends its process, which closes every pty and so sends `SIGHUP` to each shell,
+the pty's controlling process. `stop_all` gets no such hangup: the core's
+reader thread holds a copy of the pty's master until the shell's side closes,
+so the pty stays open while the shell runs, and the core runs on after
+`stop_all`, as the tests do.
+
+`SIGTERM` alone left shells running (**Verified**:
+`stop_all_leaves_no_shell_running` failed 10 runs of 10). An interactive
+shell ignores `SIGTERM`. The test types `printf 'P%sQ\n' $$; exec sleep 300`
+and stops once the pid is printed; at that moment the last of its three
+shells was still `/bin/bash`, between its `printf` and its `exec`
+(`proc_pidpath`), and 1.5 s later its pid was `sleep 300`. With 500 ms
+between the printed pid and `stop_all`, the test passed. What the child inherits plays no
+part: portable-pty resets `SIGHUP`, `SIGTERM` and the other dispositions to
+their defaults, clears the signal mask and calls `setsid` before it runs the
+shell (`src/unix.rs` of portable-pty 0.9.0).
+
+`SIGHUP` after the `SIGTERM` was not enough either (**Verified**: 8 runs of
+10 failed the same way). bash 3.2, the `/bin/sh` of macOS, took both signals
+in that window, did not end, and ran its `exec`: 1.5 s later its pid was
+`sleep 300`, with no signal pending or blocked. That a shell which catches a
+signal acts on it only at its next check, and that an `exec` before the check
+discards it with the shell's image, is **Unverified**; what holds either way
+is that no signal a shell may catch closes the window.
+
+**Decision**: `Session::stop` sends the shell `SIGTERM` and then `SIGHUP`,
+the two signals the Electron build's quit gives it, so that a shell at its
+prompt, and a program that handles them, ends as it does there. `stop_all`
+then waits at most 1 s (`QUIT_STOP_LIMIT`) for the shells to be reaped, and
+sends `SIGKILL` to the process group of each one still running: the shell
+leads its group because of `setsid`, whatever it has become through `exec`.
+The wait runs within the 2 s the quit already gives the pods' deletion. No
+signal goes to a shell that has been reaped, whose pid may then be another
+process's. `stop_all_kills_what_ignores_its_signals` runs
+`trap '' TERM HUP; exec sleep 300`, which only the `SIGKILL` ends. A job that
+an interactive shell runs in a process group of its own is not killed: it
+gets the `SIGHUP` the shell passes on to its jobs as it ends (bash(1),
+"SIGNALS"), and one that ignores `SIGHUP` outlives the quit, as it outlives
+the close of any terminal.
 
 ## R13. The docks of the Tauri build's pages
 

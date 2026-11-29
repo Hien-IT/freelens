@@ -59,6 +59,10 @@ const INVALID: &str = "Invalid shell request";
 const CLOSED: &str = "the terminal closed";
 /// How long a quit waits for the node terminals' pods to be deleted.
 const QUIT_DELETE_LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// How long a quit waits for the shells to end before it kills what is left
+/// of their process groups (research R12).
+const QUIT_STOP_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+const QUIT_STOP_CHECK: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// `terminal:open`, with the names of the Electron build's socket query.
 #[derive(Debug, Deserialize)]
@@ -851,9 +855,12 @@ impl Terminals {
         }
     }
 
-    /// At quit: `SIGTERM` to every shell, and every node terminal's pod
-    /// deleted, waiting at most [`QUIT_DELETE_LIMIT`] for the deletions.
+    /// At quit: `SIGTERM` and `SIGHUP` to every shell, and `SIGKILL` to the
+    /// process group of each one still running after [`QUIT_STOP_LIMIT`];
+    /// every node terminal's pod deleted, waiting at most
+    /// [`QUIT_DELETE_LIMIT`] for the deletions.
     pub fn stop_all(&self) {
+        let started = std::time::Instant::now();
         let all: Vec<_> = self
             .inner
             .running
@@ -864,20 +871,37 @@ impl Terminals {
             .collect();
         let (deleted, deletions) = std::sync::mpsc::channel();
         let mut pending = 0;
-        for terminal in all {
+        for terminal in &all {
             terminal.ended.store(true, Ordering::SeqCst);
             terminal.closed.notify_one();
             if let Some(session) = &*terminal.session.lock().expect("the session lock") {
                 session.stop();
             }
             let deleted = deleted.clone();
-            if self.delete_pod_then(&terminal, move || {
+            if self.delete_pod_then(terminal, move || {
                 let _ = deleted.send(());
             }) {
                 pending += 1;
             }
         }
-        let deadline = std::time::Instant::now() + QUIT_DELETE_LIMIT;
+        let running = |terminal: &Arc<Terminal>| {
+            terminal
+                .session
+                .lock()
+                .expect("the session lock")
+                .as_ref()
+                .is_some_and(|session| !session.has_exited())
+        };
+        let stop_deadline = started + QUIT_STOP_LIMIT;
+        while all.iter().any(running) && std::time::Instant::now() < stop_deadline {
+            std::thread::sleep(QUIT_STOP_CHECK);
+        }
+        for terminal in &all {
+            if let Some(session) = &*terminal.session.lock().expect("the session lock") {
+                session.kill_group();
+            }
+        }
+        let deadline = started + QUIT_DELETE_LIMIT;
         for _ in 0..pending {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if deletions.recv_timeout(left).is_err() {

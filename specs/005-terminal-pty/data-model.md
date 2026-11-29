@@ -15,7 +15,7 @@ One tab of a dock, kept by the core's `Terminals` while its shell runs.
 | `kind`        | `cluster`, `node` or `standalone` | from `type` and `node` of `terminal:open` and the view (contracts/channels.md)                 |
 | `node`        | string, optional                  | the node of a node terminal                                                                    |
 | `owner`       | `View`                            | the view the token was handed to; the only view that gets its output and sends its input       |
-| `shell`       | the pty child                     | ended by `SIGHUP` on close, `SIGTERM` at quit                                                  |
+| `shell`       | the pty child                     | ended by `SIGHUP` on close; at quit by `SIGTERM`, `SIGHUP`, then `SIGKILL` (R12)               |
 | `last_output` | string                            | the text of the last read, for a resume or a reopened queue (R3)                               |
 | `pod`         | string, optional                  | the node terminal's pod in `kube-system`, deleted when the terminal ends                       |
 
@@ -29,7 +29,7 @@ opening ──► running ──► exited (reported, forgotten)
    │           │
    │           ├──► closed by terminal:close (SIGHUP, pod deleted, forgotten)
    │           ├──► ended by its cluster's disconnect (SIGHUP, pod deleted, forgotten)
-   │           └──► ended at quit (SIGTERM, pod deleted)
+   │           └──► ended at quit (SIGTERM, SIGHUP, SIGKILL after 1 s, pod deleted)
    └──► failed (status error, pod deleted, forgotten)
 ```
 

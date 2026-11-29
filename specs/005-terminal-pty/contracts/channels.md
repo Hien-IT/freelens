@@ -93,7 +93,7 @@ runs `/usr/bin/pbcopy` and `/usr/bin/pbpaste`; the text is never logged.
 | `terminal:close` from the owner       | `SIGHUP` to the shell; a node terminal's pod deleted; forgotten |
 | the shell exits                       | the exit line above; a node terminal's pod deleted; forgotten   |
 | its cluster disconnects or is removed | `SIGHUP`; pod deleted; forgotten (`Clusters::on_disconnected`)  |
-| the application quits                 | `SIGTERM` to every shell; every node terminal's pod deleted     |
+| the application quits                 | `SIGTERM`, `SIGHUP`, `SIGKILL` if still running; pods deleted   |
 | the owner's queue restarts or closes  | nothing; the shell keeps running                                |
 
 ## What is never logged

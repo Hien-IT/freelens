@@ -1461,8 +1461,9 @@ async fn stop_all_leaves_no_shell_running() {
     for tab in ["one", "two", "three"] {
         open_standalone(&core, tab).await.unwrap();
         main.until(&core, tab, "$ ").await;
-        // An interactive shell ignores SIGTERM and ends at the exit, when its
-        // pty closes, as in the Electron build; what it runs does not.
+        // The pid stays the same through `exec`, and the quit's signals may
+        // reach the shell just before it, which an interactive shell outlives
+        // (research R12).
         stdin(&core, MAIN, tab, "printf 'P%sQ\\n' $$; exec sleep 300\r").await;
         pids.push(printed_pid(&output(
             &main.until(&core, tab, "Q\r\n").await,
@@ -1471,6 +1472,26 @@ async fn stop_all_leaves_no_shell_running() {
     }
     core.terminals.stop_all();
     until_dead(&pids, Duration::from_secs(2)).await;
+}
+
+#[tokio::test]
+async fn stop_all_kills_what_ignores_its_signals() {
+    let core = terminal_core("terminal-stop-all-ignored", "/bin/sh").await;
+    let mut main = Poller::new(MAIN, "main");
+    main.open(&core).await;
+    open_standalone(&core, "tab").await.unwrap();
+    main.until(&core, "tab", "$ ").await;
+    // Ignored signals stay ignored across `exec`.
+    stdin(
+        &core,
+        MAIN,
+        "tab",
+        "trap '' TERM HUP; printf 'P%sQ\\n' $$; exec sleep 300\r",
+    )
+    .await;
+    let pid = printed_pid(&output(&main.until(&core, "tab", "Q\r\n").await, "tab"));
+    core.terminals.stop_all();
+    until_dead(&[pid], Duration::from_secs(2)).await;
 }
 
 // Node terminals (User Story 4; contracts/node-shell.md)

@@ -55,6 +55,9 @@ pub struct Session {
     input: mpsc::Sender<Vec<u8>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     pid: Option<u32>,
+    /// Set once the shell has ended and been reaped, when its pid may belong
+    /// to another process.
+    exited: Arc<AtomicBool>,
     last_output: Arc<Mutex<String>>,
 }
 
@@ -101,6 +104,7 @@ impl Session {
 
         let keeping = Arc::clone(&last_output);
         let ended = Arc::clone(&exited);
+        let reaped = Arc::clone(&exited);
         std::thread::spawn(move || {
             let mut decoder = Utf8Decoder::default();
             let mut buffer = vec![0u8; READ_SIZE];
@@ -137,7 +141,7 @@ impl Session {
 
         std::thread::spawn(move || {
             let code = child.wait().map_or(1, |status| status.exit_code());
-            exited.store(true, Ordering::SeqCst);
+            reaped.store(true, Ordering::SeqCst);
             let _ = drained_rx.recv_timeout(DRAIN);
             on_exit(code);
         });
@@ -147,6 +151,7 @@ impl Session {
             input,
             killer: Mutex::new(killer),
             pid,
+            exited,
             last_output,
         })
     }
@@ -169,18 +174,50 @@ impl Session {
         let _ = self.killer.lock().expect("the killer lock").kill();
     }
 
-    /// Ends the shell with `SIGTERM`, as the Electron build's quit does.
+    /// Ends the shell as the Electron build's quit does: `SIGTERM`, which its
+    /// clean-up sends, then `SIGHUP`, which the close of the pty at the end of
+    /// its process sends (research R12). An interactive shell ignores
+    /// `SIGTERM`, and the core's pty stays open while the shell runs, so the
+    /// hangup is sent here.
     pub fn stop(&self) {
-        if let Some(pid) = self.pid.and_then(|pid| i32::try_from(pid).ok()) {
-            // SAFETY: a plain system call on a process the core started.
-            unsafe {
-                libc::kill(pid, libc::SIGTERM);
-            }
-        }
+        self.signal(libc::SIGTERM, false);
+        self.signal(libc::SIGHUP, false);
+    }
+
+    /// Kills the shell's process group with `SIGKILL`: what a [`stop`] left
+    /// running, such as a program that ignores both signals, or the program
+    /// an interactive shell runs with `exec` right after the signals reached
+    /// the shell, which they did not end (research R12).
+    ///
+    /// [`stop`]: Self::stop
+    pub fn kill_group(&self) {
+        // The shell is a session leader (portable-pty calls `setsid`), so its
+        // pid is its process group's id, whatever it ran with `exec`.
+        self.signal(libc::SIGKILL, true);
+    }
+
+    /// Whether the shell has ended and been reaped.
+    pub fn has_exited(&self) -> bool {
+        self.exited.load(Ordering::SeqCst)
     }
 
     pub fn pid(&self) -> Option<u32> {
         self.pid
+    }
+
+    /// Sends `signal` to the shell, or to its process group, unless the shell
+    /// has been reaped, after which its pid may be another process's.
+    fn signal(&self, signal: libc::c_int, group: bool) {
+        if self.has_exited() {
+            return;
+        }
+        if let Some(pid) = self.pid.and_then(|pid| i32::try_from(pid).ok()) {
+            let target = if group { -pid } else { pid };
+            // SAFETY: a plain system call on a process the core started.
+            unsafe {
+                libc::kill(target, signal);
+            }
+        }
     }
 
     /// The text of the last read, as the Electron build's `lastOutputs` keeps it.
@@ -377,6 +414,30 @@ mod tests {
         let stopped = run("/bin/sleep", &["30"]);
         stopped.session.stop();
         assert!(stopped.exit.recv_timeout(Duration::from_secs(5)).is_ok());
+    }
+
+    #[test]
+    fn a_stop_ends_an_interactive_shell_which_ignores_sigterm() {
+        let run = run("/bin/sh", &[]);
+        until(&run.output, "$ ");
+        run.session.stop();
+        assert!(run.exit.recv_timeout(Duration::from_secs(5)).is_ok());
+        assert!(run.session.has_exited());
+    }
+
+    #[test]
+    fn a_group_kill_ends_what_ignores_a_stop() {
+        // Ignored signals stay ignored across `exec`.
+        let run = run(
+            "/bin/sh",
+            &["-c", "trap '' TERM HUP; echo ready; exec sleep 30"],
+        );
+        until(&run.output, "ready");
+        run.session.stop();
+        assert!(run.exit.recv_timeout(Duration::from_millis(500)).is_err());
+        assert!(!run.session.has_exited());
+        run.session.kill_group();
+        assert!(run.exit.recv_timeout(Duration::from_secs(5)).is_ok());
     }
 
     #[test]
